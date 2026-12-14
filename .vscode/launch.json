@@ -1,0 +1,69 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "build",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "make build",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "test",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "make test",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "run",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "make run PKG=${input:pkg} FB2=${input:fb2File}",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "debug",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "make debug PKG=${input:pkg} FB2=${input:fb2File}",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "device",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "make device",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "package",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "make package",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "env",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "make env",
+      "cwd": "${workspaceFolder}"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "pkg",
+      "type": "pickString",
+      "description": "Binary",
+      "options": ["fb2d", "converter"],
+      "default": "fb2d"
+    },
+    {
+      "id": "fb2File",
+      "type": "promptString",
+      "description": "Path to an .fb2 file. Leave empty for fb2d.",
+      "default": ""
+    }
+  ]
+}

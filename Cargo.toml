@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["src/fb2d", "src/converter"]

@@ -1,0 +1,67 @@
+# shellcheck shell=sh
+maintainer="xxKRASHxx <xxKRASHxx@users.noreply.github.com>"
+pkgname=remarkable-fb2
+pkgver=0.0.0
+pkgrel=0
+upstream_author="xxKRASHxx"
+category="reader"
+pkgdesc="Show FB2 books in the native reMarkable library"
+url="https://github.com/xxKRASHxx/reMarkable-fb2"
+arch="aarch64"
+license="LicenseRef-Unknown"
+depends="mount-utils xovi qt-resource-rebuilder !rm1 !rm2 !rmppure"
+options="!check !fhs"
+source="
+	fb2d
+	fb2-converter
+	fb2d.service
+"
+
+package() {
+	install -Dm755 "$srcdir"/fb2d \
+		"$pkgdir"/home/root/.vellum/bin/fb2d
+	install -Dm755 "$srcdir"/fb2-converter \
+		"$pkgdir"/home/root/.vellum/bin/fb2-converter
+	install -Dm644 "$srcdir"/fb2d.service \
+		"$pkgdir"/home/root/.vellum/share/remarkable-fb2/fb2d.service
+
+	# XOVI hooks, once they exist, install beside these:
+	# extensions.d/fb2-upload.so
+	# extensions.d/fb2-notice.so
+	# exthome/qt-resource-rebuilder/fb2-context-menu.qmd
+}
+
+postinstall() {
+	/home/root/.vellum/bin/mount-rw
+	cp /home/root/.vellum/share/remarkable-fb2/fb2d.service \
+		/etc/systemd/system/fb2d.service
+	systemctl daemon-reload
+	systemctl enable --now fb2d
+	/home/root/.vellum/bin/mount-restore
+}
+
+postupgrade() {
+	postinstall
+}
+
+# vellum reenable already wraps this hook with mount-rw / mount-restore.
+postosupgrade() {
+	cp /home/root/.vellum/share/remarkable-fb2/fb2d.service \
+		/etc/systemd/system/fb2d.service
+	systemctl daemon-reload
+	systemctl enable --now fb2d
+}
+
+predeinstall() {
+	/home/root/.vellum/bin/mount-rw
+	systemctl disable --now fb2d 2>/dev/null || true
+	rm -f /etc/systemd/system/fb2d.service
+	systemctl daemon-reload
+	/home/root/.vellum/bin/mount-restore
+}
+
+sha512sums="
+SKIP
+SKIP
+SKIP
+"

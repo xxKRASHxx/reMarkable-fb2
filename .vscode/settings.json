@@ -1,0 +1,11 @@
+{
+  "rust-analyzer.server.extraEnv": {
+    "PATH": "${workspaceFolder}/scripts/bin:${env:PATH}"
+  },
+  "terminal.integrated.env.osx": {
+    "PATH": "${workspaceFolder}/scripts/bin:${env:PATH}"
+  },
+  "terminal.integrated.env.linux": {
+    "PATH": "${workspaceFolder}/scripts/bin:${env:PATH}"
+  }
+}

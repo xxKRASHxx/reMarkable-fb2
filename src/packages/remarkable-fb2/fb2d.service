@@ -1,0 +1,11 @@
+[Unit]
+Description=FB2 library service
+After=home.mount
+Wants=home.mount
+
+[Service]
+ExecStart=/home/root/.vellum/bin/fb2d
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

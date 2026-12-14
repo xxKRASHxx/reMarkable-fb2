@@ -1,0 +1,9 @@
+[package]
+name = "fb2d"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "fb2d"
+path = "main.rs"
