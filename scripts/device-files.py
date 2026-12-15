@@ -298,11 +298,10 @@ def sync(name, binary):
         print(f"{name}: updated My files")
 
 
-def launch(work, mke2fs):
-    home = work / "home"
-    populate(SOURCE, home)
+def temporary_command(work, mke2fs, name="paperpro"):
+    """Build a throwaway disk from the staged home tree and return its QEMU command."""
     # Only use the immutable firmware base. Never open the saved disk for writing.
-    machine = json.loads(Path("machines/paperpro/machine.json").read_text())
+    machine = json.loads((Path("machines") / name / "machine.json").read_text())
     disk = work / "session.raw"
     subprocess.run(["qemu/build/qemu-img", "convert", "-f", "qcow2", "-O", "raw",
                     machine["base"], disk], check=True)
@@ -312,20 +311,28 @@ def launch(work, mke2fs):
     subprocess.run([
         mke2fs, "-q", "-F", "-t", "ext4", "-b", "4096", "-L", "home",
         "-O", "none,has_journal,filetype,extents,sparse_super,large_file,uninit_bg,dir_nlink,extra_isize",
-        "-E", f"offset={offset}", "-d", home, disk, str(length // 4096),
+        "-E", f"offset={offset}", "-d", work / "home", disk, str(length // 4096),
     ], check=True)
 
     # Reuse the pinned emulator's firmware, board, console and display options.
     command = shlex.split(subprocess.check_output(
-        ["./eink", "run", "paperpro", "--dry-run"], text=True))
+        ["./eink", "run", name, "--dry-run"], text=True))
     command[command.index("-name") + 1] = "device-files"
-    drive = command.index("-drive") + 1
-    command[drive] = f"file={str(disk).replace(',', ',,')},if=sd,index=0,format=raw"
+    drives = [i + 1 for i, arg in enumerate(command) if arg == "-drive"]
+    if len(drives) != 1 or "disk.qcow2" not in command[drives[0]]:
+        raise ValueError("Unexpected emulator disk arguments")
+    index = {"paperpro": 0, "remarkable1": 1, "remarkable2": 2}[name]
+    command[drives[0]] = f"file={str(disk).replace(',', ',,')},if=sd,index={index},format=raw"
     if sys.platform == "darwin":
         command[command.index("-display") + 1] = "cocoa,show-cursor=on,zoom-to-fit=on"
-    qmp = work / "qmp.sock"
-    print(f"Temporary Paper Pro, QMP: {qmp}")
-    subprocess.run([*command, "-qmp", f"unix:{qmp},server=on,wait=off"], check=True)
+    return [*command, "-qmp", f"unix:{work / 'qmp.sock'},server=on,wait=off"]
+
+
+def launch(work, mke2fs):
+    populate(SOURCE, work / "home")
+    command = temporary_command(work, mke2fs)
+    print(f"Temporary Paper Pro, QMP: {work / 'qmp.sock'}")
+    subprocess.run(command, check=True)
 
 
 if __name__ == "__main__":

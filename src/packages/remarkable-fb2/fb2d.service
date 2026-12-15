@@ -1,11 +1,17 @@
 [Unit]
-Description=FB2 library service
+Description=Convert private FB2 inbox to queued EPUBs
 After=home.mount
 Wants=home.mount
 
 [Service]
+Type=simple
+UMask=0077
 ExecStart=/home/root/.vellum/bin/fb2d
 Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

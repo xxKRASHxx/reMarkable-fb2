@@ -2,6 +2,7 @@
 
 PKG ?= fb2d
 FB2 ?=
+DEVICE_PACKAGES ?= --workspace
 
 build:
 	scripts/dev.sh cargo build --locked --workspace
@@ -10,7 +11,8 @@ test:
 	scripts/dev.sh cargo test --locked --workspace
 
 device:
-	scripts/dev.sh cargo zigbuild --release --locked --target aarch64-unknown-linux-musl --workspace
+	scripts/dev.sh env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+		cargo build --release --locked --target aarch64-unknown-linux-musl $(DEVICE_PACKAGES)
 
 package: device
 	scripts/package.sh

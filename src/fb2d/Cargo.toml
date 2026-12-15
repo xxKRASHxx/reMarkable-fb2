@@ -7,3 +7,13 @@ publish = false
 [[bin]]
 name = "fb2d"
 path = "main.rs"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+roxmltree = "0.21"
+rustix = { version = "1", features = ["fs", "event"] }
+zip = { version = "6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

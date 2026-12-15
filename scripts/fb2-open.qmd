@@ -1,0 +1,40 @@
+; Simulator, firmware 3.27.1.0. Both the grid and the list use openId.
+AFFECT /qml/device/view/syncserviceexplorer/ExplorerView.qml
+    TRAVERSE ?#root
+        RENAME openId TO fb2StockOpen
+        INSERT {
+            property bool fb2Starting: false
+            function openId(id, type) {
+                const uuid = String(id).replace("{", "").replace("}", "")
+                if (__FB2_IDS__.indexOf(uuid) < 0) {
+                    return root.fb2StockOpen(id, type)
+                }
+                if (root.fb2Starting) return
+                root.fb2Starting = true
+                const path = "/home/root/.local/share/remarkable/xochitl/" + uuid + ".fb2"
+                const app = "/home/root/xovi/exthome/appload/koreader/"
+                try {
+                    for (let file of [path, app + "external.manifest.json", app + "koreader.sh"]) {
+                        const request = new XMLHttpRequest()
+                        request.open("GET", "file://" + file, false)
+                        request.send()
+                        if (request.status !== 200 || !request.responseText.length) {
+                            console.warn("FB2 unavailable", file, request.status)
+                            return
+                        }
+                    }
+                    const bridge = Qt.createQmlObject(
+                        'import QtQuick; import net.asivery.AppLoad 1.0; QtObject { function launch(path) { AppLoadLauncher.launchApplication("external::koreader", [path], {}, false) } }',
+                        root, "Fb2Launcher")
+                    bridge.launch(path)
+                    bridge.destroy()
+                    console.log("FB2 requested", uuid)
+                } catch (error) {
+                    console.warn("FB2 launch failed", uuid, error)
+                } finally {
+                    root.fb2Starting = false
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
