@@ -23,8 +23,9 @@ usage() {
 	printf '%s\n' "Usage: scripts/simulator.sh [setup|run|list] [rm1|rm2|ferrari|chiappa]" \
 		"       scripts/simulator.sh files" \
 		"  setup     Prepare the instance and copy device-files/ into My files. Default." \
-		"  run       Run setup, then open the saved instance with its serial console." \
-		"  files     Open a temporary Paper Pro with My files populated from device-files/." \
+		"  run       Run setup, then open the saved instance with the USB web interface." \
+		"  files     Open a temporary Paper Pro with samples and the USB web interface." \
+		"            Web: localhost from port 8088; override with REMARKABLE_FB2_WEB_PORT." \
 		"  list      Print saved instances." \
 		"  rm1       reMarkable 1. Default target is ferrari (Paper Pro)." \
 		"  rm2       reMarkable 2." \
@@ -226,13 +227,7 @@ files)
 run)
 	select_target "$target"
 	setup
-	cd "$checkout"
-	# Cocoa zoom-to-fit makes the window resizable and keeps the guest
-	# aspect ratio. A later -display replaces the one eink adds.
-	if [ "$(uname -s)" = Darwin ]; then
-		exec ./eink run "$name" -- -display cocoa,show-cursor=on,zoom-to-fit=on
-	fi
-	exec ./eink run "$name"
+	exec python3 "$root/scripts/sim-web.py" --saved "$name"
 	;;
 list)
 	export_host_path

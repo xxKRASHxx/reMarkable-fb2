@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import struct
@@ -19,6 +20,7 @@ import uuid
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "device-files"
+SCRIPTS = Path(__file__).resolve().parent
 FORMATS = {".pdf", ".epub", ".fb2"}
 LIBRARY = Path("/root/.local/share/remarkable/xochitl")
 QEMU_IMG = Path("qemu/build/qemu-img")
@@ -202,6 +204,11 @@ def update_home(work, image, debugfs, binary):
         index = work / "index.json"
         index.write_text(json.dumps(entries))
         write(manifest, index)
+    # Keep the relay outside the library, and avoid rewriting unchanged disks.
+    guest = work / ".sim-web.sh"
+    shutil.copyfile(SCRIPTS / "web-guest.sh", guest)
+    if not exists("/.sim-web.sh") or not matches("/.sim-web.sh", guest):
+        write("/.sim-web.sh", guest, "0100700")
     if binary:
         shutil.copyfile(binary, work / "fb2d")
         write("/fb2d", work / "fb2d", "0100755")
@@ -300,6 +307,7 @@ def sync(name, binary):
 
 def temporary_command(work, mke2fs, name="paperpro"):
     """Build a throwaway disk from the staged home tree and return its QEMU command."""
+    shutil.copyfile(SCRIPTS / "web-guest.sh", work / "home/.sim-web.sh")
     # Only use the immutable firmware base. Never open the saved disk for writing.
     machine = json.loads((Path("machines") / name / "machine.json").read_text())
     disk = work / "session.raw"
@@ -328,11 +336,15 @@ def temporary_command(work, mke2fs, name="paperpro"):
     return [*command, "-qmp", f"unix:{work / 'qmp.sock'},server=on,wait=off"]
 
 
+def launch_web(work, command, **options):
+    runpy.run_path(str(SCRIPTS / "sim-web.py"))["launch_web"](work, command, **options)
+
+
 def launch(work, mke2fs):
     populate(SOURCE, work / "home")
     command = temporary_command(work, mke2fs)
     print(f"Temporary Paper Pro, QMP: {work / 'qmp.sock'}")
-    subprocess.run(command, check=True)
+    launch_web(work, command)
 
 
 if __name__ == "__main__":

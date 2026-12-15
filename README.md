@@ -5,7 +5,10 @@ simulator (3.27.1.0), `fb2d` converts the book to EPUB and a simulator-only
 adapter adds it to **My files**. The daemon keeps the original separately.
 Dropping the same book again preserves its reading position and pen marks.
 
-This is a simulator prototype. [USB drag-and-drop](docs/simulator.md#usb-drag-and-drop-review-before-hardware)
+Every simulator launch starts the [stock web interface](docs/simulator.md#stock-web-interface-over-serial).
+Open the URL printed after `Stock web interface ready` (usually
+<http://127.0.0.1:8088/>). Use **Import** for supported formats such as EPUB.
+[FB2 upload through the web page](docs/simulator.md#usb-drag-and-drop-review-before-hardware)
 is still a proposal. We haven't tested a physical tablet or cloud sync.
 
 ## Try the native reader

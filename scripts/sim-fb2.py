@@ -1,4 +1,4 @@
-"""Stage an offline FB2 handoff test. Never install into a saved machine."""
+"""Stage a disposable KOReader handoff test with local web access."""
 import argparse
 import hashlib
 import json
@@ -88,12 +88,7 @@ def main():
         print(f"Temporary guest: {work}", flush=True)
         stage(work, args.name)
         command = STAGE["temporary_command"](work, find_tool("mke2fs"), args.name)
-        if args.headless:
-            command[command.index("-display") + 1] = "none"
-            command[command.index("mon:stdio")] = (
-                f"unix:{work}/console,server=on,wait=off,logfile={work}/console.log"
-            )
-        subprocess.run(command, check=True)
+        STAGE["launch_web"](work, command, mode="koreader", headless=args.headless)
 
 
 if __name__ == "__main__":

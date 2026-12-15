@@ -2,7 +2,10 @@
 
 [eink-emulator](https://github.com/katadelos/eink-emulator) boots reMarkable
 firmware in QEMU. The default instance is Paper Pro (`ferrari`) on 3.27.1.0.
-The simulator has no Wi-Fi, USB networking, cloud sync, or firmware updates.
+Every supported simulator launch includes the [stock web interface](#stock-web-interface-over-serial)
+over QEMU's serial port. Wait for `Stock web interface ready` and open the
+printed URL (normally <http://127.0.0.1:8088/>). There is no Wi-Fi, physical
+USB networking, cloud sync or firmware update service.
 
 ## Setup
 
@@ -103,9 +106,8 @@ builds a temporary disk from the firmware base. It taps empty space during
 startup to avoid an idle freeze. Wait for `Native import ready` before
 using the display. The printed directory contains `console.log`, a serial
 socket (`nc -U "$work/console"` with `work` set to that directory) and
-`qmp.sock`. Press Enter in the serial session for a guest prompt.
-`--headless` uses these same sockets without a window. No network is needed
-inside the guest.
+`qmp.sock`. Type `exit` to give the serial port back to the web interface.
+`--headless` uses these same sockets without a window.
 
 The [guest script](../scripts/native-guest.sh) restarts Xochitl **once**
 with a `/run` override for XOVI, its message broker and
@@ -234,10 +236,45 @@ took about 1.32 s from `EntityOpen::open` to the first logged page load,
 producing a 352,136-byte native pagination cache. That's a first-page proxy,
 not a measurement of full display refresh or total UI memory.
 
+## Stock web interface over serial
+
+**Debug** and `scripts/simulator.sh run` start a saved guest. Web uploads
+persist there. The temporary **Debug** action, `scripts/simulator.sh files`,
+`sim-native.py`, `sim-fb2.py` and `sim-web.py` use disposable disks. Closing
+QEMU stops that guest's server. Build, setup and list don't start a guest.
+
+The server binds only to `127.0.0.1`. Concurrent sessions use the next free
+port starting at 8088. To require a specific port, set
+`REMARKABLE_FB2_WEB_PORT=9000` before launch or use `--port` with `sim-web.py`.
+An explicitly selected port must be free. The launcher prints the URL
+without opening a browser. Web access does not enable FB2 conversion.
+
+For a standalone test with a prepared Paper Pro firmware base, run
+`python3 scripts/sim-web.py` and open the printed URL. In **Books**,
+click **Import** and choose `device-files/SampleEPUB.epub`. Check for
+**The Tide Post** in that folder on the simulator. Closing QEMU stops the
+relay and discards this guest, its uploads and its notes.
+
+The [guest script](../scripts/web-guest.sh) gives the isolated loopback
+interface the name `usb0` and address `10.11.99.1` before restarting Xochitl.
+On saved simulator disks the launcher stages `/home/.sim-web.sh` and enables
+`WebInterfaceEnabled` in the guest settings. The link itself is temporary.
+The [host relay](../scripts/sim-web.py) forwards web assets, listings, uploads
+and downloads over the serial console. Xochitl serves the page and processes
+imports. The relay doesn't require XOVI, Librarian, an FB2 converter or
+a physical USB connection. Use small books: requests are serialized, the relay caps multipart
+bodies at 15 MiB, and the page times out after 30 seconds. Check the library
+before retrying a timed-out upload.
+
+On 3.27.1.0, listing **Books** and then sending an EPUB with no parent field
+returned HTTP 201 and `{"status":"Upload successful"}`. The subsequent
+listing showed a new EPUB with the **Books** parent ID. The response body
+didn't include its UUID. This verifies one sequential import, not what
+happens when multiple tabs or concurrent uploads change folders.
+
 ## USB drag-and-drop: review before hardware
 
-This is a **static check** of the Paper Pro 3.27.1.0 firmware. No USB page
-was opened, endpoint enabled or request sent. To reproduce, use `debugfs`
+To reproduce the **static check** of Paper Pro 3.27.1.0, use `debugfs`
 read-only on `firmware/remarkable-paper-pro/rootfs.img` in the prepared
 emulator. Inspect `/usr/share/remarkable/webui/index.html`, then its
 `assets/index.js` (`93b539f7163759a555263636376c045d2823372dd632cc4ff7f725723736a49b`
@@ -312,10 +349,10 @@ saved library. It stages only the three samples plus a second FB2, *Mountain
 Test*. The two FB2 UUIDs go into [the QML patch](../scripts/fb2-open.qmd).
 Nothing is installed by the normal simulator commands.
 
-1. At the guest root prompt, run `bash /home/root/fb2-guest.sh start`.
-   During the first launch, tap empty space every 15 seconds while the Qt
-   resource table builds; the simulator can freeze on idle. Wait for Xochitl
-   to restart. Check `journalctl -b -u xochitl --no-pager | grep ExplorerView.qml`
+1. The launcher starts `fb2-guest.sh` automatically and keeps the guest awake
+   while it builds the Qt resource table. Wait for `Stock web interface ready`.
+   In the [guest console](#controls-and-console), check
+   `journalctl -b -u xochitl --no-pager | grep ExplorerView.qml`
    for the patch before tapping a book. Opening too early can change its type.
 2. Tap `SampleFB2.fb2`, advance to *The blue envelope*, then use KOReader's
    top menu → hamburger → Exit → Exit. Tap `Second.fb2`, exit, then reopen
@@ -379,8 +416,9 @@ and folder are never used to pick a file.
 Click to tap. Press `T` for touch input or `P` for pen input. Use QEMU’s
 Power key to wake the tablet. The macOS window keeps the display aspect ratio.
 
-The stock simulator terminal stays connected to the guest’s root console.
-For `sim-native.py`, use the [serial socket](#reproduce). The library lives
+Run the `nc -U …/console` command printed at startup in another terminal
+for a guest root prompt. The web relay pauses while the console owns the
+serial port. Type `exit` to resume web access. The library lives
 at `/home/root/.local/share/remarkable/xochitl/`. Back it up before changing it:
 
 ```sh

@@ -1,4 +1,4 @@
-"""Boot a disposable Paper Pro for native EPUB import. No saved guest or network."""
+"""Boot a disposable Paper Pro for native EPUB import with local web access."""
 
 import argparse
 import hashlib
@@ -6,11 +6,9 @@ import os
 from pathlib import Path
 import runpy
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,46 +65,6 @@ def stage(work, args):
         shutil.copyfile(ROOT / "device-files/SampleFB2.fb2", inbox / ".sample.part")
 
 
-def start(work, process, offline):
-    from eink_emulator.qmp import QMPClient
-
-    log = work / "console.log"
-    deadline = time.monotonic() + 180
-    sent = False
-    tap_at = time.monotonic() + 12
-    with QMPClient(work / "qmp.sock", 10) as qmp:
-        while time.monotonic() < deadline and process.poll() is None:
-            output = log.read_bytes() if log.exists() else b""
-            if not sent and b"root@remarkable-paper-pro:~# " in output:
-                if offline:
-                    print("Stock guest booted; open Converted.epub.", flush=True)
-                    return True
-                with socket.socket(socket.AF_UNIX) as serial:
-                    serial.connect(str(work / "console"))
-                    serial.sendall(b"/home/root/native/native-guest.sh start\r")
-                sent = True
-            if b"NATIVE_READY" in output:
-                print("Native import ready. See console.log for UUIDs.", flush=True)
-                return True
-            if b"NATIVE_FAILED" in output:
-                break
-            if time.monotonic() >= tap_at:
-                # Keep the simulator awake while Xochitl and the broker start.
-                qmp.execute("input-send-event", {"events": [
-                    {"type": "abs", "data": {"axis": "x", "value": 26000}},
-                    {"type": "abs", "data": {"axis": "y", "value": 26000}},
-                    {"type": "btn", "data": {"button": "left", "down": True}},
-                ]})
-                time.sleep(0.1)
-                qmp.execute("input-send-event", {"events": [
-                    {"type": "btn", "data": {"button": "left", "down": False}},
-                ]})
-                tap_at = time.monotonic() + 12
-            time.sleep(0.5)
-    print("Startup failed or timed out; inspect console.log and the guest journal.", flush=True)
-    return False
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -125,20 +83,9 @@ def main():
         work = Path(tmp)
         stage(work, args)
         command = STAGE["temporary_command"](work, find_tool("mke2fs"))
-        command[command.index("mon:stdio")] = (
-            f"unix:{work}/console,server=on,wait=off,logfile={work}/console.log"
-        )
-        if args.headless:
-            command[command.index("-display") + 1] = "none"
         print(f"Temporary guest: {work}", flush=True)
-        with subprocess.Popen(command) as process:
-            try:
-                ready = start(work, process, args.offline)
-                if process.wait() or not ready:
-                    sys.exit("Native simulator run failed")
-            finally:
-                if process.poll() is None:
-                    process.terminate()
+        STAGE["launch_web"](work, command, mode="stock" if args.offline else "native",
+                            headless=args.headless)
 
 
 if __name__ == "__main__":
