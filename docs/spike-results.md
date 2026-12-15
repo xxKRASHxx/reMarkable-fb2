@@ -10,7 +10,7 @@ Firmware, from `cat /etc/os-release` on the Paper Pro (`ferrari`) guest:
 | xochitl | `heads/releases/3.27-snorlax` `3c369e2` |
 | device | `remarkable-ferrari` |
 
-These results are this firmware only. Paper Pro Move still has to be checked on a device. S3 and S5 stayed out. S6 was not run: XOVI is not in the image, and the simulator has no network, so Vellum cannot download it.
+These results are this firmware only. Paper Pro Move still has to be checked on a device. S3 and S5 stayed out. S6 was not a Vellum install: a pinned XOVI v0.3.3 loader was staged offline onto a disposable `xovi-smoke` instance (see below).
 
 `/home/fb2d` was checked after masking `sleep.target`, `suspend.target`, and `hybrid-sleep.target` with `systemctl mask --runtime`. The hash was `d0a0eafdb9c3813d1650fb90e620dec8d68791e4e35996161d875a4734ce9ead` (558088 bytes) at the start and again after the experiments. The masks are runtime only. The next boot has to mask those targets again before trusting `/home/fb2d`.
 
@@ -87,3 +87,21 @@ The original `.epub` was then replaced with the same book plus `p { line-height:
 | `OnFailure` | `emergency.target` and `remarkable-fail.service` |
 
 `remarkable-fail.service` is not installed (`systemctl cat` fails). `systemctl restart` does not increment `NRestarts`. A caught `SIGSEGV` and then `SIGKILL` did. After those two deaths `NRestarts=2`, the service was `active`, and `emergency.target` was `inactive`. The guard signal on this firmware is `NRestarts` climbing toward the start limit of 4 failures in 10 minutes, after which `OnFailure` pulls in `emergency.target`.
+
+## XOVI smoke (Paper Pro sim)
+
+Disposable instance `xovi-smoke` (not `paperpro`). Firmware still `IMG_VERSION=3.27.1.0`.
+
+| Item | Value |
+| --- | --- |
+| XOVI | v0.3.3 `xovi-aarch64.so` SHA-256 `d4df820c25c634c511de11067279d8310fa4f656dc52bd4540db6beac4ffd446` |
+| Smoke extension | `fb2-xovi-smoke.so` from `src/hooks/ferrari/smoke/` (host rebuild SHA-256 `dcc3d26b381b4e52a7202032b60cd93633b825765da4bd4728694ed01d2511e8`) |
+| Loader | Temporary `/run/systemd/system/xochitl.service.d/xovi-smoke.conf` with `LD_PRELOAD=/home/root/xovi/xovi.so` only |
+
+**Pass.** With the smoke extension loaded, journal showed `FB2_XOVI_SMOKE pid=957` matching `MainPID`, both `xovi.so` and `fb2-xovi-smoke.so` were mapped, `NRestarts` stayed `0` for a 60s poll window after UI taps on My files, then rollback removed the drop-in. Stock `MainPID=1220` had no XOVI mappings and no fresh marker.
+
+**Pitfalls that failed earlier runs:**
+
+- `printf`/`fflush(stdout)` in `_xovi_construct` led to `terminate called without an active exception` and a guest reboot. Writing the marker on stderr (and `/tmp/fb2-xovi-smoke.marker`) is stable. XOVI alone with an empty `extensions.d` was already stable.
+- xochitl’s light-sleep timer (~60s, later ~19m) plus a failed freeze on qemu ends in `reboot: Restarting system`. Masking `sleep.target` is not enough; keep tapping the panel during long waits.
+- Connecting to the serial socket during U-Boot’s “Hit any key” stops autoboot (`rM>`). Wait for a live `root@…~#` at the end of the serial log before talking to the guest.

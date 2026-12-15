@@ -65,6 +65,22 @@ The library directory is `/home/root/.local/share/remarkable/xochitl/`.
 
 `scripts/sim-install.sh` copies the static aarch64 `fb2d` binary onto the stopped Paper Pro disk at `/home/fb2d`. reMarkable 1 and 2 cannot run that binary.
 
+### XOVI smoke (disposable instance)
+
+Artifacts and builds live under `/var/tmp/remarkable-fb2/xovi-smoke` (not in Git). The disposable guest is `xovi-smoke`; scripts refuse to touch `paperpro`.
+
+```sh
+scripts/sim-xovi-smoke.sh create   # once, from local Paper Pro firmware
+scripts/sim-xovi-smoke.sh stage    # xovi.so + fb2-xovi-smoke.so onto stopped disk
+(cd /var/tmp/remarkable-fb2/eink-emulator && \
+  ./eink run xovi-smoke --serial-socket --qmp-socket -- \
+  -display cocoa,show-cursor=on,zoom-to-fit=on)
+# wait until the serial log ends with root@remarkable-paper-pro:~#
+scripts/sim-xovi-prove.sh
+```
+
+`sim-xovi-prove.sh` masks sleep targets at runtime, enables a temporary `/run` drop-in for `LD_PRELOAD`, checks the `FB2_XOVI_SMOKE` journal marker against `MainPID`, taps My files over QMP, polls for 60s, then removes the drop-in and returns to stock. Do not send serial traffic during U-Boot’s autoboot countdown.
+
 Record the firmware version from the guest:
 
 ```sh
