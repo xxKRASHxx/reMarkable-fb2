@@ -7,7 +7,8 @@ The current spike runs on the Paper Pro (`ferrari`) instance from
 [simulator.md](simulator.md). Paper Pro Move (`chiappa`) does not boot in that
 emulator. Record the guest firmware version (`cat /etc/os-release`) for every
 result. Wi-Fi, USB networking, cloud, and firmware updates are unavailable, so
-S3 and S5 stay out.
+S3 and S5 stay out. Paper Pro results for firmware 3.27.1.0 are in
+[spike-results.md](spike-results.md).
 
 Back up the xochitl library from the serial console before changing it. The
 console logs in as root. The archive stays on the instance disk:
