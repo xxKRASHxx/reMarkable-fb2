@@ -212,6 +212,11 @@ run)
 	select_target "$target"
 	setup
 	cd "$checkout"
+	# Cocoa zoom-to-fit makes the window resizable and keeps the guest
+	# aspect ratio. A later -display replaces the one eink adds.
+	if [ "$(uname -s)" = Darwin ]; then
+		exec ./eink run "$name" -- -display cocoa,show-cursor=on,zoom-to-fit=on
+	fi
 	exec ./eink run "$name"
 	;;
 list)

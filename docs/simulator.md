@@ -55,9 +55,15 @@ Click the display to tap. The pointer starts in pen mode. `T` selects finger
 input and `P` returns to the pen. QEMU's Power key is the power button. Idle
 autosuspend is on; the power key wakes the tablet.
 
+On macOS the window can be resized. It keeps the tablet's aspect ratio. The
+panel itself stays at its native resolution: 1620×2160 on Paper Pro, and
+1404×1872 on reMarkable 1 and 2.
+
 ## Spike use
 
 The library directory is `/home/root/.local/share/remarkable/xochitl/`.
+
+`scripts/sim-install.sh` copies the static aarch64 `fb2d` binary onto the stopped Paper Pro disk at `/home/fb2d`. reMarkable 1 and 2 cannot run that binary.
 
 Record the firmware version from the guest:
 

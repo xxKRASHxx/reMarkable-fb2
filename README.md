@@ -41,7 +41,7 @@ The Run menu and **Tasks: Run Task** are four actions: build, debug, release, an
 | Action | What it does |
 | --- | --- |
 | `build` | `make build`. Debug build of both binaries. Default build task. |
-| `debug` | `scripts/simulator.sh run`. Opens the Paper Pro simulator. The serial console stays in that terminal. |
+| `debug` | `scripts/simulator.sh run`. Opens the Paper Pro simulator. The window keeps the tablet aspect ratio. The serial console stays in that terminal. |
 | `release` | Not implemented. |
 | `distribute` | Not implemented. |
 
