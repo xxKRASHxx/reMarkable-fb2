@@ -58,6 +58,13 @@
       "cwd": "${workspaceFolder}"
     },
     {
+      "name": "Debug: Paper Pro (temporary)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "scripts/simulator.sh files",
+      "cwd": "${workspaceFolder}"
+    },
+    {
       "name": "Debug: Paper Pro",
       "type": "node-terminal",
       "request": "launch",

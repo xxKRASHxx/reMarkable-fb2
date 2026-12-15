@@ -3,6 +3,7 @@
 # eink-emulator runs on the host. It is separate from the Cargo dev image.
 set -eu
 
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 state=${REMARKABLE_FB2_STATE:-/var/tmp/remarkable-fb2}
 checkout=$state/eink-emulator
 firmware_dir=$state/firmware
@@ -20,8 +21,10 @@ export PYTHONUNBUFFERED=1
 
 usage() {
 	printf '%s\n' "Usage: scripts/simulator.sh [setup|run|list] [rm1|rm2|ferrari|chiappa]" \
-		"  setup     Download firmware, build QEMU, and create the instance. Default." \
-		"  run       setup, then open the instance. The window and serial console use this terminal." \
+		"       scripts/simulator.sh files" \
+		"  setup     Prepare the instance and copy device-files/ into My files. Default." \
+		"  run       Run setup, then open the saved instance with its serial console." \
+		"  files     Open a temporary Paper Pro with My files populated from device-files/." \
 		"  list      Print saved instances." \
 		"  rm1       reMarkable 1. Default target is ferrari (Paper Pro)." \
 		"  rm2       reMarkable 2." \
@@ -187,12 +190,17 @@ ensure_instance() {
 	fi
 }
 
-setup() {
+prepare() {
 	export_host_path
 	require_host
 	ensure_checkout
 	ensure_firmware
 	ensure_instance
+}
+
+setup() {
+	prepare
+	(cd "$checkout" && python3 "$root/scripts/device-files.py" "$name")
 	printf '%s\n' "$label instance $name is ready ($version, eink-emulator $rev)."
 	if [ "$id" = ferrari ]; then
 		printf '%s\n' "Open it with: scripts/simulator.sh run"
@@ -207,6 +215,13 @@ case "$action" in
 setup)
 	select_target "$target"
 	setup
+	;;
+files)
+	[ "$#" -eq 1 ] || { usage >&2; exit 1; }
+	select_target ferrari
+	prepare
+	cd "$checkout"
+	exec python3 "$root/scripts/device-files.py" --temporary "$mke2fs"
 	;;
 run)
 	select_target "$target"

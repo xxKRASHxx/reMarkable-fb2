@@ -75,6 +75,15 @@
       "problemMatcher": []
     },
     {
+      "label": "Debug: Paper Pro (temporary)",
+      "type": "shell",
+      "command": "scripts/simulator.sh",
+      "args": ["files"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
       "label": "Debug: Paper Pro",
       "type": "shell",
       "command": "scripts/simulator.sh",
