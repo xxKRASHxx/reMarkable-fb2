@@ -1,14 +1,20 @@
 # Feasibility spike plan
 
 Goal: answer the questions that block D5 (registrar strategy), D6 (sync policy), D7 and D8,
-without modifying xochitl. Back up the entire xochitl library directory before starting.
+without modifying xochitl.
+
+The current spike runs on the Paper Pro (`ferrari`) instance from
+[simulator.md](simulator.md). Paper Pro Move (`chiappa`) does not boot in that
+emulator. Record the guest firmware version (`cat /etc/os-release`) for every
+result. Wi-Fi, USB networking, cloud, and firmware updates are unavailable, so
+S3 and S5 stay out.
+
+Back up the xochitl library from the serial console before changing it. The
+console logs in as root. The archive stays on the instance disk:
 
 ```sh
-# on the computer
-scp -r root@<device>:/home/root/.local/share/remarkable/xochitl ./xochitl-backup
+tar -C /home/root/.local/share/remarkable -czf /tmp/xochitl-backup.tgz xochitl
 ```
-
-Record the firmware version for every result.
 
 | ID | Question | Experiment | Pass criteria |
 | --- | --- | --- | --- |
@@ -22,6 +28,9 @@ Record the firmware version for every result.
 | S8 | Can a crash loop be detected reliably? | Inspect systemd restart counters and timing for xochitl. | Signal identified for the firmware guard. |
 
 ## Exit
+
+Results from this spike are Paper Pro firmware. Paper Pro Move still has to be
+checked on a device.
 
 - S1 pass → strategy B viable for listing; S1 fail → strategy A (or deeper model hook).
 - S2 fail → move originals out of the library directory (revisit D7).

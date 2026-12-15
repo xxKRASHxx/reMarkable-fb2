@@ -1,65 +1,24 @@
 # remarkable-fb2
 
-Native FB2 support for reMarkable tablets: drop FB2, EPUB and PDF files through native
-channels and see them side by side on the home screen.
+Native FB2 support for reMarkable tablets: drop FB2 files through native channels and see them side by side on the home screen.
 
-Status: **draft**. Module boundaries are in place. `fb2d` and `converter` build and run
-inside the dev image. They do not convert or register books yet.
+They belong in the native library beside EPUB and PDF, opened by the built-in reader. The first device is the Paper Pro Move.
 
-| Path | Role |
-| --- | --- |
-| [`src/fb2d/`](src/fb2d) | Cargo package. Background service. |
-| [`src/converter/`](src/converter) | Cargo package. FB2 → EPUB binary. Size budget is still open. |
-| [`src/ipc/`](src/ipc) | Messages between `fb2d` and the hooks. Transport is still open. |
-| [`src/hooks/rmppm/`](src/hooks/rmppm) | Paper Pro Move hooks inside xochitl. Firmware-specific code stays here. |
-| [`src/packages/remarkable-fb2/`](src/packages/remarkable-fb2) | Vellum recipe: `VELBUILD`, systemd unit, `postosupgrade`. |
-| [`scripts/`](scripts) | Environment runner and package script. |
-| [`dist/`](dist) | Staged Vellum package and apk. Created by `make package`. |
-| [`docs/`](docs) | Design, decisions, spike plan. |
+Status: draft. The programs build and run. They do not convert or register books yet.
 
-```
-src/
-  fb2d/                      cargo package; main.rs sits next to Cargo.toml
-    adapters/
-      usb/                   files forwarded by the upload hook
-      rmfakecloud/
-    registrar/
-      plain-epub/            strategy A — the library entry is the converted EPUB
-      fb2-entry/             strategy B — a .fb2 entry that opens the EPUB
-    store/
-    backup/
-    guard/
-  converter/                 cargo package; main.rs sits next to Cargo.toml
-  ipc/
-  hooks/rmppm/
-    upload/
-    notice/
-    context-menu/            QML patch
-  packages/remarkable-fb2/   Vellum packages/<name> recipe
-scripts/
-dist/                        make package output
-```
+## Quick start
 
-`Cargo.toml` at the repository root is the workspace. `Dockerfile` and `compose.yaml`
-stay at the root because that directory is the Docker and Apple container build context.
-
-`fb2d` and `converter` stay device-neutral. Paper Pro hooks, when that device is in scope,
-land beside `hooks/rmppm/`.
-
-## Bootstrap
-
-The dev environment is the image in [`Dockerfile`](Dockerfile). It contains Cargo, the
-musl target, and `cargo-zigbuild`. Crates come from crates.io through `Cargo.lock`.
-Nothing from that toolchain is installed on the developer machine.
-
-[`scripts/dev.sh`](scripts/dev.sh) selects the runtime from the OS:
+Development uses virtualisation. Install the runtime for your OS, then build. Rust stays in that environment. You do not install it on your machine.
 
 | OS | Runtime | What you install |
 | --- | --- | --- |
-| macOS | Apple [`container`](https://github.com/apple/container) machine | [`Brewfile`](Brewfile), via `brew bundle`. Then `container system kernel set --recommended`. The script runs `container system start`. |
-| anything else | Docker Compose ([`compose.yaml`](compose.yaml)) | Docker |
+| macOS | Apple [`container`](https://github.com/apple/container) machine | [`Brewfile`](Brewfile) is macOS only. `brew bundle`, then `container system kernel set --recommended`. |
+| Linux | Docker Compose ([`compose.yaml`](compose.yaml)) | Docker |
+| Windows | Same as Linux, inside WSL | Docker Desktop. The scripts do not run in native Windows. |
 
-On macOS the checkout must live under the home directory because Apple container only shares that directory into the machine, at the same path. The guest workdir is that checkout path. Docker Compose mounts the repository at `/workspace` and sets the workdir there.
+On macOS the checkout must live under your home directory. Apple container only shares that directory into the machine.
+
+macOS:
 
 ```sh
 brew bundle
@@ -67,18 +26,17 @@ container system kernel set --recommended
 make build
 ```
 
-`make` is the interface. The targets call [`scripts/dev.sh`](scripts/dev.sh), which selects
-Apple container or Docker. VS Code and Cursor tasks call the same targets.
+Linux, and Windows from WSL:
 
-`rust-toolchain.toml` applies when Cargo runs inside the image. The integrated terminal
-and rust-analyzer call [`scripts/bin/cargo`](scripts/bin/cargo), which uses the same script.
+```sh
+make build
+```
 
-Packaging the apk still runs [`vbuild`](https://github.com/Eeems/vbuild) on the machine
-where you invoke it. `vbuild` calls Docker or Podman for its Alpine build, including on macOS.
+The editor uses the same build.
 
 ## Commands
 
-The command interface is the [`Makefile`](Makefile). A terminal and the editor run the same targets.
+[`Makefile`](Makefile) is the command interface. A terminal and the editor run the same targets.
 
 | `make` | VS Code / Cursor task | What it does |
 | --- | --- | --- |
@@ -90,17 +48,44 @@ The command interface is the [`Makefile`](Makefile). A terminal and the editor r
 | `make package` | `package` | `make device`, then `vbuild`. |
 | `make env` | `env` | Rebuild the image and recreate the machine or container. |
 
-The Run menu reads [`.vscode/launch.json`](.vscode/launch.json). Each entry runs the `make` target with the same name. **Tasks: Run Task** uses [`.vscode/tasks.json`](.vscode/tasks.json) for the same targets. `debug` starts `rust-lldb` inside the Linux image.
+`make package` runs [`vbuild`](https://github.com/Eeems/vbuild) on your machine. `vbuild` calls Docker or Podman for its Alpine build, including on macOS.
 
-XOVI hooks are not a host action. They are shared objects loaded into xochitl, and the
-package installs them once the sources exist.
+The Run menu and **Tasks: Run Task** use these targets. See [`.vscode/launch.json`](.vscode/launch.json) and [`.vscode/tasks.json`](.vscode/tasks.json).
+
+Hooks run on the tablet, loaded into xochitl by the package. There is no host command for them.
+
+## Simulator
+
+There is no official reMarkable simulator. The spike uses [eink-emulator](https://github.com/katadelos/eink-emulator) on the host, outside the development virtualisation. It boots stock xochitl for reMarkable 1, reMarkable 2, and Paper Pro (`ferrari`). Paper Pro Move (`chiappa`) does not boot. The emulator has no Wi-Fi, USB networking, cloud, or firmware updates. [`scripts/simulator.sh`](scripts/simulator.sh) prepares the Paper Pro instance under `/var/tmp/remarkable-fb2`. Details are in [docs/simulator.md](docs/simulator.md).
+
+```sh
+brew bundle
+scripts/simulator.sh
+scripts/simulator.sh run
+```
+
+## Structure
+
+| Path | Role |
+| --- | --- |
+| [`src/fb2d/`](src/fb2d) | Cargo package. Background service. |
+| [`src/converter/`](src/converter) | Cargo package. FB2 → EPUB binary. Size budget is still open. |
+| [`src/ipc/`](src/ipc) | Messages between `fb2d` and the hooks. Transport is still open. |
+| [`src/hooks/rmppm/`](src/hooks/rmppm) | Paper Pro Move hooks inside xochitl. Firmware-specific code stays here. |
+| [`src/packages/remarkable-fb2/`](src/packages/remarkable-fb2) | Vellum recipe: `VELBUILD`, systemd unit, `postosupgrade`. |
+| [`scripts/`](scripts) | Environment runner, package script, and the host-side simulator. |
+| [`dist/`](dist) | Staged Vellum package and apk. Created by `make package`. |
+| [`docs/`](docs) | Design, decisions, spike plan. |
+
+`fb2d` and `converter` stay device-neutral. Device-specific hooks live beside `hooks/rmppm/`.
+
+## Documentation
 
 | Document | Purpose |
 | --- | --- |
 | [design.md](docs/design.md) | High-level system design |
 | [decisions.md](docs/decisions.md) | Decision log (what was decided and why) |
 | [spike-plan.md](docs/spike-plan.md) | Feasibility experiments that unblock open decisions |
+| [simulator.md](docs/simulator.md) | Host-side Paper Pro simulator for the spike |
 
-Statements about xochitl internals are based on community reverse-engineering and must
-be verified on the target firmware. Sync behaviour (S3) and the USB rejection point (S5)
-are out of the current spike.
+Statements about xochitl internals are based on community reverse-engineering and must be verified on the target firmware. Sync behaviour (S3) and the USB rejection point (S5) are out of the current spike.
