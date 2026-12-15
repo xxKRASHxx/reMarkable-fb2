@@ -36,21 +36,35 @@ The editor uses the same build.
 
 ## Commands
 
-[`Makefile`](Makefile) is the command interface. A terminal and the editor run the same targets.
+The Run menu and **Tasks: Run Task** are four actions: build, debug, release, and distribute. See [`.vscode/launch.json`](.vscode/launch.json) and [`.vscode/tasks.json`](.vscode/tasks.json).
 
-| `make` | VS Code / Cursor task | What it does |
+| Action | What it does |
+| --- | --- |
+| `build` | `make build`. Debug build of both binaries. Default build task. |
+| `debug` | `scripts/simulator.sh run`. Opens the Paper Pro simulator. The serial console stays in that terminal. |
+| `release` | Not implemented. |
+| `distribute` | Not implemented. |
+
+Each simulator target has its own build and debug. Build prepares that instance. Debug opens it.
+
+| Target | Build | Debug |
 | --- | --- | --- |
-| `make build` | `build` | Debug build of both binaries. Default build task. |
-| `make test` | `test` | `cargo test --workspace` |
-| `make run PKG=fb2d` | `run` | Run one binary. The task asks for the binary and an optional `.fb2` path. |
-| `make debug PKG=fb2d` | `debug` | `rust-lldb` on that binary, inside the image. |
-| `make device` | `device` | Static release binaries for the tablet. |
-| `make package` | `package` | `make device`, then `vbuild`. |
-| `make env` | `env` | Rebuild the image and recreate the machine or container. |
+| reMarkable 1 | `scripts/simulator.sh setup rm1` | `scripts/simulator.sh run rm1` |
+| reMarkable 2 | `scripts/simulator.sh setup rm2` | `scripts/simulator.sh run rm2` |
+| Paper Pro | `scripts/simulator.sh setup ferrari` | `scripts/simulator.sh run ferrari` |
+| Paper Pro Move | Does not boot. | Does not boot. |
 
-`make package` runs [`vbuild`](https://github.com/Eeems/vbuild) on your machine. `vbuild` calls Docker or Podman for its Alpine build, including on macOS.
+[`Makefile`](Makefile) is still the interface for the dev image.
 
-The Run menu and **Tasks: Run Task** use these targets. See [`.vscode/launch.json`](.vscode/launch.json) and [`.vscode/tasks.json`](.vscode/tasks.json).
+| `make` | What it does |
+| --- | --- |
+| `make build` | Same as the `build` action. |
+| `make test` | `cargo test --workspace` |
+| `make run PKG=fb2d` | Run one binary. Optional `.fb2` path in `FB2`. |
+| `make debug PKG=fb2d` | `rust-lldb` on that binary, inside the image. This is not the editor's `debug` action. |
+| `make device` | Static release binaries for the tablet. |
+| `make package` | `make device`, then [`vbuild`](https://github.com/Eeems/vbuild) on your machine. `vbuild` calls Docker or Podman, including on macOS. |
+| `make env` | Rebuild the image and recreate the machine or container. |
 
 Hooks run on the tablet, loaded into xochitl by the package. There is no host command for them.
 

@@ -11,16 +11,14 @@ the product target in [design.md](design.md), and it does not boot here.
 
 ## Devices
 
-| Device | Model id | Stock xochitl |
-| --- | --- | --- |
-| reMarkable 1 | `remarkable-1` | Boots |
-| reMarkable 2 | `remarkable-2` | Boots |
-| Paper Pro (`ferrari`) | `remarkable-paper-pro` | Boots. This is the spike instance. |
-| Paper Pro Move (`chiappa`) | — | Does not boot |
+| Device | Script id | Model id | Stock xochitl |
+| --- | --- | --- | --- |
+| reMarkable 1 | `rm1` | `remarkable-1` | Boots |
+| reMarkable 2 | `rm2` | `remarkable-2` | Boots |
+| Paper Pro (`ferrari`) | `ferrari` | `remarkable-paper-pro` | Boots. This is the default instance. |
+| Paper Pro Move (`chiappa`) | `chiappa` | — | Does not boot |
 
-`scripts/simulator.sh` creates one instance, `paperpro`. reMarkable 1 and
-reMarkable 2 stay available in the same checkout if a later experiment imports
-their `.swu` files. This spike does not.
+`scripts/simulator.sh setup rm1` prepares that instance. `scripts/simulator.sh run rm2` opens reMarkable 2. With no id, both commands use Paper Pro. The editor has a build and a debug action for each of these four. Paper Pro Move exits with an error.
 
 ## Limits
 
@@ -49,9 +47,9 @@ scripts/simulator.sh
 scripts/simulator.sh run
 ```
 
-`scripts/simulator.sh` prepares `paperpro`. `run` opens the window and leaves
-the serial console on that terminal. `scripts/simulator.sh list` prints saved
-instances.
+`scripts/simulator.sh` prepares the selected instance. `run` opens the window
+and leaves the serial console on that terminal. The editor action `debug`
+opens Paper Pro. `scripts/simulator.sh list` prints saved instances.
 
 Click the display to tap. The pointer starts in pen mode. `T` selects finger
 input and `P` returns to the pen. QEMU's Power key is the power button. Idle

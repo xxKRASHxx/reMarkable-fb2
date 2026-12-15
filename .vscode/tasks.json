@@ -12,75 +12,101 @@
       "problemMatcher": ["$rustc"]
     },
     {
-      "label": "test",
+      "label": "Build: reMarkable 1",
       "type": "shell",
-      "command": "make",
-      "args": ["test"],
+      "command": "scripts/simulator.sh",
+      "args": ["setup", "rm1"],
       "options": { "cwd": "${workspaceFolder}" },
-      "group": { "kind": "test", "isDefault": true },
       "presentation": { "reveal": "always", "panel": "shared" },
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": []
     },
     {
-      "label": "run",
+      "label": "Build: reMarkable 2",
       "type": "shell",
-      "command": "make",
-      "args": ["run", "PKG=${input:pkg}", "FB2=${input:fb2File}"],
+      "command": "scripts/simulator.sh",
+      "args": ["setup", "rm2"],
       "options": { "cwd": "${workspaceFolder}" },
       "presentation": { "reveal": "always", "panel": "shared" },
-      "problemMatcher": ["$rustc"]
+      "problemMatcher": []
+    },
+    {
+      "label": "Build: Paper Pro",
+      "type": "shell",
+      "command": "scripts/simulator.sh",
+      "args": ["setup", "ferrari"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "shared" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build: Paper Pro Move",
+      "type": "shell",
+      "command": "scripts/simulator.sh",
+      "args": ["setup", "chiappa"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "shared" },
+      "problemMatcher": []
     },
     {
       "label": "debug",
       "type": "shell",
-      "command": "make",
-      "args": ["debug", "PKG=${input:pkg}", "FB2=${input:fb2File}"],
+      "command": "scripts/simulator.sh",
+      "args": ["run"],
       "options": { "cwd": "${workspaceFolder}" },
       "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
       "problemMatcher": []
     },
     {
-      "label": "device",
+      "label": "Debug: reMarkable 1",
       "type": "shell",
-      "command": "make",
-      "args": ["device"],
+      "command": "scripts/simulator.sh",
+      "args": ["run", "rm1"],
       "options": { "cwd": "${workspaceFolder}" },
-      "group": "build",
-      "presentation": { "reveal": "always", "panel": "shared" },
-      "problemMatcher": ["$rustc"]
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
     },
     {
-      "label": "package",
+      "label": "Debug: reMarkable 2",
       "type": "shell",
-      "command": "make",
-      "args": ["package"],
+      "command": "scripts/simulator.sh",
+      "args": ["run", "rm2"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Debug: Paper Pro",
+      "type": "shell",
+      "command": "scripts/simulator.sh",
+      "args": ["run", "ferrari"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Debug: Paper Pro Move",
+      "type": "shell",
+      "command": "scripts/simulator.sh",
+      "args": ["run", "chiappa"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "release",
+      "type": "shell",
+      "command": "printf '%s\\n' 'Release is not implemented.' >&2; exit 1",
       "options": { "cwd": "${workspaceFolder}" },
       "presentation": { "reveal": "always", "panel": "shared" },
       "problemMatcher": []
     },
     {
-      "label": "env",
+      "label": "distribute",
       "type": "shell",
-      "command": "make",
-      "args": ["env"],
+      "command": "printf '%s\\n' 'Distribute is not implemented.' >&2; exit 1",
       "options": { "cwd": "${workspaceFolder}" },
       "presentation": { "reveal": "always", "panel": "shared" },
       "problemMatcher": []
-    }
-  ],
-  "inputs": [
-    {
-      "id": "pkg",
-      "type": "pickString",
-      "description": "Binary",
-      "options": ["fb2d", "converter"],
-      "default": "fb2d"
-    },
-    {
-      "id": "fb2File",
-      "type": "promptString",
-      "description": "Path to an .fb2 file. Leave empty for fb2d.",
-      "default": ""
     }
   ]
 }

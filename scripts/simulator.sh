@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare the Paper Pro instance used by the spike.
+# Prepare an eink-emulator instance. The default target is Paper Pro.
 # eink-emulator runs on the host. It is separate from the Cargo dev image.
 set -eu
 
@@ -9,13 +9,7 @@ firmware_dir=$state/firmware
 
 rev=a991abe423b6f01eb46abe8b36aa759d77ff5d56
 repo=https://github.com/katadelos/eink-emulator.git
-model=remarkable-paper-pro
-name=paperpro
 version=3.27.1.0
-swu_name=remarkable-production-image-${version}-ferrari-public.swu
-swu_url=https://remarkable-software.s3.us-east-2.amazonaws.com/${swu_name}
-swu_sha256=2a140a2200c0b770f5e152f32bd8184ca45dab1cc9bae08f0e9d2e9c782d82e3
-swu=$firmware_dir/$swu_name
 
 # The QEMU submodule URL is SSH. Rewrite it for this process only.
 export GIT_CONFIG_COUNT=1
@@ -25,10 +19,53 @@ export GIT_TERMINAL_PROMPT=0
 export PYTHONUNBUFFERED=1
 
 usage() {
-	printf '%s\n' "Usage: scripts/simulator.sh [setup|run|list]" \
-		"  setup  Download firmware, build QEMU, and create the paperpro instance. Default." \
-		"  run    setup, then open the instance. The window and serial console use this terminal." \
-		"  list   setup, then print saved instances."
+	printf '%s\n' "Usage: scripts/simulator.sh [setup|run|list] [rm1|rm2|ferrari|chiappa]" \
+		"  setup     Download firmware, build QEMU, and create the instance. Default." \
+		"  run       setup, then open the instance. The window and serial console use this terminal." \
+		"  list      Print saved instances." \
+		"  rm1       reMarkable 1. Default target is ferrari (Paper Pro)." \
+		"  rm2       reMarkable 2." \
+		"  ferrari   Paper Pro." \
+		"  chiappa   Paper Pro Move. Does not boot."
+}
+
+select_target() {
+	id=${1:-ferrari}
+	case "$id" in
+	rm1)
+		model=remarkable-1
+		name=remarkable1
+		label="reMarkable 1"
+		device=rm1
+		swu_sha256=c7dc3e6ff076839664c56cd271a01d3862cbd92a58e23c9852e2b3f0f76604c9
+		;;
+	rm2)
+		model=remarkable-2
+		name=remarkable2
+		label="reMarkable 2"
+		device=rm2
+		swu_sha256=40f4b69ff4b546a9177b44e0f1b00e0e7bdc1b9694398b00b4fbca6301181ac2
+		;;
+	ferrari|paperpro|paper-pro)
+		id=ferrari
+		model=remarkable-paper-pro
+		name=paperpro
+		label="Paper Pro"
+		device=ferrari
+		swu_sha256=2a140a2200c0b770f5e152f32bd8184ca45dab1cc9bae08f0e9d2e9c782d82e3
+		;;
+	chiappa|move|rmppm)
+		printf '%s\n' "Paper Pro Move (chiappa) does not boot in eink-emulator." >&2
+		exit 1
+		;;
+	*)
+		usage >&2
+		exit 1
+		;;
+	esac
+	swu_name=remarkable-production-image-${version}-${device}-public.swu
+	swu_url=https://remarkable-software.s3.us-east-2.amazonaws.com/${swu_name}
+	swu=$firmware_dir/$swu_name
 }
 
 sha256_ok() {
@@ -156,22 +193,32 @@ setup() {
 	ensure_checkout
 	ensure_firmware
 	ensure_instance
-	printf '%s\n' "Paper Pro instance $name is ready ($version, eink-emulator $rev)."
-	printf '%s\n' "Open it with: scripts/simulator.sh run"
+	printf '%s\n' "$label instance $name is ready ($version, eink-emulator $rev)."
+	if [ "$id" = ferrari ]; then
+		printf '%s\n' "Open it with: scripts/simulator.sh run"
+	else
+		printf '%s\n' "Open it with: scripts/simulator.sh run $id"
+	fi
 }
 
 action=${1:-setup}
+target=${2:-ferrari}
 case "$action" in
 setup)
+	select_target "$target"
 	setup
 	;;
 run)
+	select_target "$target"
 	setup
 	cd "$checkout"
 	exec ./eink run "$name"
 	;;
 list)
-	setup
+	export_host_path
+	require_host
+	ensure_checkout
+	(cd "$checkout" && ./eink build)
 	(cd "$checkout" && ./eink list)
 	;;
 -h|--help|help)

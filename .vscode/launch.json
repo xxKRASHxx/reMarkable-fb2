@@ -9,61 +9,81 @@
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "test",
+      "name": "Build: reMarkable 1",
       "type": "node-terminal",
       "request": "launch",
-      "command": "make test",
+      "command": "scripts/simulator.sh setup rm1",
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "run",
+      "name": "Build: reMarkable 2",
       "type": "node-terminal",
       "request": "launch",
-      "command": "make run PKG=${input:pkg} FB2=${input:fb2File}",
+      "command": "scripts/simulator.sh setup rm2",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Build: Paper Pro",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "scripts/simulator.sh setup ferrari",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Build: Paper Pro Move",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "scripts/simulator.sh setup chiappa",
       "cwd": "${workspaceFolder}"
     },
     {
       "name": "debug",
       "type": "node-terminal",
       "request": "launch",
-      "command": "make debug PKG=${input:pkg} FB2=${input:fb2File}",
+      "command": "scripts/simulator.sh run",
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "device",
+      "name": "Debug: reMarkable 1",
       "type": "node-terminal",
       "request": "launch",
-      "command": "make device",
+      "command": "scripts/simulator.sh run rm1",
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "package",
+      "name": "Debug: reMarkable 2",
       "type": "node-terminal",
       "request": "launch",
-      "command": "make package",
+      "command": "scripts/simulator.sh run rm2",
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "env",
+      "name": "Debug: Paper Pro",
       "type": "node-terminal",
       "request": "launch",
-      "command": "make env",
+      "command": "scripts/simulator.sh run ferrari",
       "cwd": "${workspaceFolder}"
-    }
-  ],
-  "inputs": [
-    {
-      "id": "pkg",
-      "type": "pickString",
-      "description": "Binary",
-      "options": ["fb2d", "converter"],
-      "default": "fb2d"
     },
     {
-      "id": "fb2File",
-      "type": "promptString",
-      "description": "Path to an .fb2 file. Leave empty for fb2d.",
-      "default": ""
+      "name": "Debug: Paper Pro Move",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "scripts/simulator.sh run chiappa",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "release",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "sh -c \"printf '%s\\n' 'Release is not implemented.' >&2; exit 1\"",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "distribute",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "sh -c \"printf '%s\\n' 'Distribute is not implemented.' >&2; exit 1\"",
+      "cwd": "${workspaceFolder}"
     }
   ]
 }
