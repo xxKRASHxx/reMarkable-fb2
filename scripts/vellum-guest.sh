@@ -1,38 +1,76 @@
 #!/bin/bash
 # Only staged in smoke-vellum.py's fresh Paper Pro home.
-set -Eeu
+set -Eeuo pipefail
 trap 'line=$LINENO; journalctl -b -u fb2d --no-pager || :; echo "WEB_FAILED Vellum check at line $line"' ERR
 cd /home/root/vellum-test
 test "$0" = /home/root/vellum-test/vellum-guest.sh
 test "$HOME" = /home/root
-test -f .disposable
-test ! -e "$HOME/.vellum"
-test ! -e "$HOME/xovi"
+[[ -f .disposable && ! -L .disposable && $(pwd -P) == "$PWD" ]]
+[[ $# == 0 || ( $# == 1 && $1 == resume ) ]]
 root=$HOME/.local/share/remarkable-fb2
 library=$HOME/.local/share/remarkable/xochitl
-[[ ! -e $root && ! -L $root ]]
-grep -x 'IMG_VERSION="3.27.1.0"' /etc/os-release
-grep Ferrari /sys/devices/soc0/machine
-if test -w /sys/power/wake_lock; then echo vellum-test > /sys/power/wake_lock; fi
-
-bash bootstrap.sh --offline "$PWD"
+archive=$root/library
 vellum_root=$HOME/.vellum
 keys=$vellum_root/etc/apk/keys
 unit=/etc/systemd/system/fb2d.service
-export PATH="$vellum_root/bin:$PATH"
-# Use only the generated virtual packages and the unmodified stable index.
-printf '%s\n' "$vellum_root/local-repo" "$PWD" > "$vellum_root/etc/apk/repositories"
-vellum update
-vellum verify aarch64/*.apk
-mapfile -t packages < packages
-vellum add --no-progress "${packages[@]}"
-installed=$(vellum info -v)
-printf '%s\n' "$installed"
-for spec in rmpp=1.0.0-r0 remarkable-os=3.27.1.0-r0 "${packages[@]}"; do
-    grep -Fxq "${spec/=/-}" <<< "$installed"
-done
+share=$vellum_root/share/remarkable-fb2
+daemon=$vellum_root/bin/fb2d
+converter=$vellum_root/bin/fb2-convert
+registrar=$share/native-register.sh
+owned=("$daemon" "$converter" "$registrar" "$share/native-folder.jq" "$share/fb2d.service"
+       "$vellum_root/hooks/post-os-upgrade/remarkable-fb2")
+args=(--root "$root" --library "$library" --converter "$converter"
+      --registrar "$registrar" --wait-for-registrar)
+uuid_re='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+boot_id=$(cat /proc/sys/kernel/random/boot_id)
+[[ $boot_id =~ $uuid_re ]]
+grep -x 'IMG_VERSION="3.27.1.0"' /etc/os-release
+grep Ferrari /sys/devices/soc0/machine
+if test -w /sys/power/wake_lock; then echo vellum-test > /sys/power/wake_lock; fi
+# Keep guest kernel warnings from interleaving with serial evidence.
+echo 1 > /proc/sys/kernel/printk
 
-sha256sum "$HOME"/xovi/{xovi.so,extensions.d/*.so} "$vellum_root/bin/jq"
+absent() {
+    local path
+    for path; do [[ ! -e $path && ! -L $path ]]; done
+}
+
+offline() {
+    local conf=$HOME/.config/remarkable/xochitl.conf
+    absent "$HOME/native" "$HOME/fb2-guest.sh" /run/native-import /run/fb2-ready \
+        /run/systemd/system/native-fb2d.service /run/systemd/system/xochitl.service.d/native.conf \
+        "$share/sim-register.sh" "$PWD/sim-register.sh" "$PWD/fb2d" "$PWD/fb2-convert"
+    if [[ -f $conf ]]; then
+        awk '/^WebInterfaceEnabled=/ && $0 != "WebInterfaceEnabled=false" { exit 1 }' "$conf"
+    fi
+    # Never enable the stock HTTP listener until after purge.
+    awk '$2 ~ /:0050$/ && $4 == "0A" { exit 1 }' /proc/net/tcp*
+}
+
+digest() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+offline
+absent vellum-dev.rsa "$keys/vellum-dev.rsa"
+for file in artifacts.sha256 base.apk upgrade.apk vellum-dev.rsa.pub SampleFB2.fb2; do
+    [[ -f $file && ! -L $file && -s $file ]]
+done
+sha256sum -c artifacts.sha256
+# A truncated manifest must not silently drop one of the three checks.
+sha256sum base.apk upgrade.apk vellum-dev.rsa.pub > observed.sha256
+cmp artifacts.sha256 observed.sha256
+cat observed.sha256
+awk '
+    NR == 1 { if ($0 != "-----BEGIN PUBLIC KEY-----") exit 1; next }
+    done { exit 1 }
+    /^-----END PUBLIC KEY-----$/ { done=1; next }
+    !/^[A-Za-z0-9+\/=]+$/ { exit 1 }
+    END { if (!done || NR < 3) exit 1 }
+' vellum-dev.rsa.pub
+hash=$(cat sample.sha256)
+[[ $hash == "$(digest SampleFB2.fb2)" ]]
+export PATH="$vellum_root/bin:$PATH"
 
 reject() {
     local expected=$1
@@ -45,21 +83,10 @@ reject() {
     grep -Fq "$expected" rejection.log
 }
 
-# Only the release and guest-generated keys are trusted so far.
-reject 'base.apk: UNTRUSTED signature' vellum add --no-progress "$PWD/base.apk"
-test "$(vellum info -v)" = "$installed"
-test ! -e "$unit"
-test ! -e "$root"
-cp vellum-dev.rsa.pub "$keys/"
-vellum verify base.apk upgrade.apk
-
 # Vellum repairs the real board/OS packages on every invocation. Run its apk
 # solver on a separate installed DB with only those two identities varied.
 # Omit repositories so it cannot silently reinstall the supported target.
 probe=$PWD/probe
-mkdir -p "$probe"/{lib/apk/db,etc/apk/keys}
-cp "$keys"/*.pub "$probe/etc/apk/keys/"
-: > "$probe/etc/apk/repositories"
 solve() {
     local board=$1 version=$2 package=$3
     printf '%s\n' "$board" remarkable-os > "$probe/etc/apk/world"
@@ -71,132 +98,339 @@ solve() {
     ' "$vellum_root/lib/apk/db/installed" > "$probe/lib/apk/db/installed"
     apk.vellum --root "$probe" --arch aarch64 --no-network add --simulate --no-progress "$PWD/$package"
 }
-for package in base.apk upgrade.apk; do
-    solve rmpp 3.27.1.0 "$package"
-    reject '[rmpp]' solve rmppmove 3.27.1.0 "$package"
-    reject '[remarkable-os>=3.27.1.0]' solve rmpp 3.27.0.9 "$package"
-    reject '[remarkable-os<3.27.1.1]' solve rmpp 3.27.1.1 "$package"
-done
+
+bootstrap() {
+    local packages spec package
+    absent "$vellum_root" "$HOME/xovi" "$root" "$unit" "$probe" boot.id
+    bash bootstrap.sh --offline "$PWD"
+    # Use only the generated virtual packages and the unmodified stable index.
+    printf '%s\n' "$vellum_root/local-repo" "$PWD" > "$vellum_root/etc/apk/repositories"
+    vellum update
+    vellum verify aarch64/*.apk
+    mapfile -t packages < packages
+    vellum add --no-progress "${packages[@]}"
+    vellum info -v > installed
+    cat installed
+    for spec in rmpp=1.0.0-r0 remarkable-os=3.27.1.0-r0 "${packages[@]}"; do
+        grep -Fxq "${spec/=/-}" installed
+    done
+    sha256sum "$HOME"/xovi/{xovi.so,extensions.d/*.so} "$vellum_root/bin/jq"
+
+    # Only the release and guest-generated keys are trusted so far.
+    reject 'base.apk: UNTRUSTED signature' vellum add --no-progress "$PWD/base.apk"
+    test "$(vellum info -v)" = "$(cat installed)"
+    absent "$unit" "$root" "$keys/vellum-dev.rsa.pub" "${owned[@]}"
+    cp vellum-dev.rsa.pub "$keys/"
+    vellum verify base.apk upgrade.apk
+
+    mkdir -p "$probe"/{lib/apk/db,etc/apk/keys}
+    cp vellum-dev.rsa.pub "$probe/etc/apk/keys/"
+    : > "$probe/etc/apk/repositories"
+    for package in base.apk upgrade.apk; do
+        solve rmpp 3.27.1.0 "$package"
+        reject '[rmpp]' solve rmppmove 3.27.1.0 "$package"
+        reject '[remarkable-os>=3.27.1.0]' solve rmpp 3.27.0.9 "$package"
+        reject '[remarkable-os<3.27.1.1]' solve rmpp 3.27.1.1 "$package"
+        # A separate, non-executed reference copy signed by the test key alone.
+        mkdir "$probe/$package"
+        apk.vellum --root "$probe" --arch aarch64 --no-network extract \
+            --destination "$probe/$package" "$PWD/$package"
+    done
+}
 
 mount_state() {
     awk '$2 == "/" || $2 == "/etc" { split($4, options, ","); print $2, $3, options[1] }' /proc/mounts
 }
-mounts=$(mount_state)
-test -n "$mounts"
+
+logged() {
+    journalctl -b --no-pager "_SYSTEMD_INVOCATION_ID=$invocation" | grep -F "$1" >/dev/null
+}
+
 running() {
-    local i
-    test "$(mount_state)" = "$mounts"
-    test "$(systemctl show -p FragmentPath --value fb2d)" = "$unit"
-    systemctl is-enabled --quiet fb2d
-    systemctl is-active --quiet fb2d
-    invocation=$(systemctl show -p InvocationID --value fb2d)
-    test -n "$invocation"
+    local package=$1 version=remarkable-fb2-0.1.0_alpha-$2 i path owners
+    offline
+    test "$(mount_state)" = "$(cat mounts)"
+    # On resume, require a new auto-started watcher before invoking Vellum.
     for ((i=0; i<30; i++)); do
-        if journalctl -b --no-pager "_SYSTEMD_INVOCATION_ID=$invocation" |
-            grep -Fq "watching $root/inbox"; then break; fi
+        if systemctl is-active --quiet fb2d; then break; fi
+        sleep 1
+    done
+    test "$i" -lt 30
+    test "$(systemctl show -p FragmentPath --value fb2d)" = "$unit"
+    test -z "$(systemctl show -p DropInPaths --value fb2d)"
+    [[ -f $unit && ! -L $unit && ! $unit -ef $share/fb2d.service ]]
+    cmp "$share/fb2d.service" "$unit"
+    systemctl is-enabled --quiet fb2d
+    invocation=$(systemctl show -p InvocationID --value fb2d)
+    [[ $invocation =~ ^[a-f0-9]{32}$ ]]
+    for ((i=0; i<30; i++)); do
+        if logged "watching $root/inbox"; then break; fi
         sleep 1
     done
     test "$i" -lt 30
     pid=$(systemctl show -p MainPID --value fb2d)
-    [[ /proc/$pid/exe -ef $vellum_root/bin/fb2d ]]
-    version=$(vellum info -v | grep '^remarkable-fb2-')
-    [[ $version =~ ^remarkable-fb2-0\.1\.0_alpha-r([0-9]+)$ ]]
-    revision=${BASH_REMATCH[1]}
+    [[ /proc/$pid/exe -ef $daemon && $(readlink "/proc/$pid/exe") == "$daemon" ]]
+    printf '%s\0' "$daemon" "${args[@]}" > expected.cmdline
+    cmp expected.cmdline "/proc/$pid/cmdline"
+    cmp vellum-dev.rsa.pub "$keys/vellum-dev.rsa.pub"
+    test "$(vellum info -v | grep '^remarkable-fb2-')" = "$version"
+    owners=$(vellum info --who-owns "${owned[@]}")
+    for path in "${owned[@]}"; do
+        [[ -f $path && ! -L $path ]]
+        grep -Fxq "$path is owned by $version" <<< "$owners"
+        cmp "$probe/$package$path" "$path"
+    done
+    [[ -x $daemon && -x $converter && -x $registrar ]]
+    test "$(systemctl show -p InvocationID --value fb2d)" = "$invocation"
     echo "$version active, PID $pid"
 }
 
-vellum add --no-progress "$PWD/base.apk"
-running
-first_revision=$revision
-hash=$(cat sample.sha256)
-mkdir "$root/staging/sample"
-cp SampleFB2.fb2 "$root/staging/sample/payload"
-printf '%s\n' '{"originalName":"SampleFB2.fb2","source":"local","destination":"Vellum/Harbour"}' \
-    > "$root/staging/sample/metadata.json"
-mv "$root/staging/sample" "$root/inbox/"
-for ((i=0; i<30; i++)); do
-    if [[ -s $root/jobs/$hash/book.epub ]]; then break; fi
-    sleep 1
-done
-test "$i" -lt 30
-test ! -e /run/xovi-mb
-test ! -e "$root/jobs/$hash/registering"
-test ! -e "$root/jobs/$hash/error.txt"
-echo "Converted before broker startup"
-"$HOME/xovi/start"
-for ((i=0; i<60; i++)); do
-    if [[ ! -e $root/jobs/$hash ]] && compgen -G "$root/library/*.metadata" >/dev/null; then
-        break
-    fi
-    if [[ -s $root/jobs/$hash/error.txt ]]; then
-        cat "$root/jobs/$hash/error.txt"
-        false
-    fi
-    sleep 1
-done
-test "$i" -lt 60
-receipt=$(jq -ner --arg hash "$hash" '
-    [inputs | select(.sha256 == $hash and .originalFormat == "fb2" and .targetFormat == "epub") | input_filename] |
-    if length == 1 then .[0] else error("expected one receipt") end
-' "$root"/library/*.metadata)
-uuid=${receipt##*/}
-uuid=${uuid%.metadata}
-[[ $uuid =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
-base=$root/library/$uuid
-test "$(sha256sum "$base.fb2" | cut -d' ' -f1)" = "$hash"
-[[ -L $base.epub && $base.epub -ef $library/$uuid.epub ]]
-echo "Receipt: $uuid"
+queued() {
+    local job=$root/jobs/$1
+    [[ -s $job/book.epub && ! -L $job/book.epub ]]
+    absent "$job"/{registering,registered,imported.uuid,registrar.stdout,error.txt,.librarian}
+    cmp "$2" "$job/original.fb2"
+    jq -e --arg name "$2" --arg source "$3" --arg dest "$4" '
+        . == {originalName:$name, source:$source, destination:$dest}
+    ' "$job/metadata.json" >/dev/null
+}
 
-# Freeze the native writer before taking hashes. The .rm is an annotation
-# sentinel, not a reader test. Simulate a retained, uncertain registration.
-systemctl stop xochitl
-mkdir -p "$library/$uuid"
-ink=$library/$uuid/$(cat /proc/sys/kernel/random/uuid).rm
-printf 'disposable pen strokes\n' > "$ink"
-sha256sum "$library/$uuid.epub" "$library"/*.metadata "$library"/*.content "$ink" > native.sha256
-cp SampleFB2.fb2 "$root/staging/queued"
-printf '\n' >> "$root/staging/queued"
-job=$root/jobs/$(sha256sum "$root/staging/queued" | cut -d' ' -f1)
-mkdir "$job"
-touch "$job/registering"
-mv "$root/staging/queued" "$job/original.fb2"
-echo rejected > "$root/rejected/fixture"
-echo partial > "$root/staging/.partial"
-sha256sum "$base.fb2" "$receipt" "$job"/{registering,original.fb2} \
-    "$root/rejected/fixture" "$root/staging/.partial" > private.sha256
+# Activate the installed XOVI only after inspecting the offline job. Confirm
+# that the pre-activation EPUB bytes are exactly what Librarian published.
+register() {
+    local job=$root/jobs/$1 expected i receipt
+    offline
+    absent /run/xovi-mb /run/xovi-mb-out
+    expected=$(digest "$job/book.epub")
+    "$HOME/xovi/start"
+    for ((i=0; i<60; i++)); do
+        if [[ ! -e $job ]]; then break; fi
+        if [[ -s $job/error.txt ]]; then
+            cat "$job/error.txt"
+            return 1
+        fi
+        sleep 1
+    done
+    test "$i" -lt 60
+    test "$(systemctl show -p InvocationID --value fb2d)" = "$invocation"
+    offline
+    systemctl stop xochitl
+    receipt=$(jq -ner --arg hash "$1" --arg name "$2" --arg source "$3" '
+        [inputs | select(.sha256 == $hash and .originalName == $name and .source == $source
+            and .originalFormat == "fb2" and .targetFormat == "epub") | input_filename] |
+        if length == 1 then .[0] else error("expected one receipt") end
+    ' "$archive"/*.metadata </dev/null)
+    registered=${receipt##*/}
+    registered=${registered%.metadata}
+    [[ $registered =~ $uuid_re ]]
+    test "$(digest "$archive/$registered.fb2")" = "$1"
+    test "$(digest "$library/$registered.epub")" = "$expected"
+    sha256sum "$library/$registered.epub" >> native.sha256
+    sha256sum "$archive/$registered.fb2" "$receipt" >> private.sha256
+}
+
+# Xochitl may rewrite timestamps and other metadata on startup. Pin the
+# complete identity chain, not the serialization of those mutable fields.
+chain() {
+    jq -ner --arg id "$1" --arg path "$2" --arg uuid "$uuid_re" '
+        (reduce inputs as $doc ({};
+            (input_filename | split("/")[-1] | rtrimstr(".metadata")) as $key |
+            if has($key) then error("duplicate metadata") else .[$key] = $doc end
+        )) as $index |
+        def parent($key; $kind; $name):
+            $index[$key] |
+            select(($key | test($uuid)) and .type == $kind and .visibleName == $name
+                   and (.deleted == null or .deleted == false)) | .parent;
+        ($path | split("/")) as $names |
+        parent($id; "DocumentType"; $names[2]) as $inner |
+        parent($inner; "CollectionType"; $names[1]) as $outer |
+        select(parent($outer; "CollectionType"; $names[0]) == "") |
+        [$outer, $inner, $id] | join("/")
+    ' "$library"/*.metadata </dev/null
+}
+
+sample_path=Vellum/Harbour/SampleFB2
+drive_path=Offline/Fiction/DriveBook
+drive_uuid=
 
 native_intact() {
-    local epubs=("$library"/*.epub)
-    [[ ${#epubs[@]} == 1 && ${epubs[0]} == "$library/$uuid.epub" ]]
-    sha256sum -c native.sha256 > /dev/null
+    local id file ids=("$uuid") epubs=("$library"/*.epub) metadata=("$library"/*.metadata)
+    [[ -d $library && ! -L $library && -f $ink && ! -L $ink ]]
+    test "$(chain "$uuid" "$sample_path")" = "$(cat sample.chain)"
+    if [[ -n $drive_uuid ]]; then
+        ids+=("$drive_uuid")
+        test "$(chain "$drive_uuid" "$drive_path")" = "$(cat drive.chain)"
+    fi
+    # A fresh library must have exactly two folders per EPUB and no extra
+    # document (including a Notebook, trashed duplicate or raw FB2).
+    (( ${#epubs[@]} == ${#ids[@]} && ${#metadata[@]} == 3 * ${#ids[@]} ))
+    for file in "${metadata[@]}" "$library"/*.content; do
+        [[ -f $file && ! -L $file && -f ${file%.*}.metadata ]]
+    done
+    for file in "$library"/*.[fF][bB]2; do echo "Unexpected native FB2: $file"; return 1; done
+    for id in "${ids[@]}"; do
+        [[ -f $library/$id.epub && ! -L $library/$id.epub ]]
+        jq -se 'length == 1 and .[0].fileType == "epub"' "$library/$id.content" >/dev/null
+    done
+    sha256sum -c native.sha256 >/dev/null
 }
+
 preserved() {
+    local id files=("$archive"/*) jobs=("$root"/jobs/*) intent=("$uncertain"/*)
+    offline
     native_intact
-    sha256sum -c private.sha256 > /dev/null
-    [[ -L $base.epub && $base.epub -ef $library/$uuid.epub ]]
+    [[ -d $root && ! -L $root && -d $archive && ! -L $archive ]]
+    sha256sum -c private.sha256 >/dev/null
+    absent "$root/jobs/$hash" "$root/pending" "$root/legacy"
+    (( ${#intent[@]} == 2 ))
+    if [[ -z $drive_uuid ]]; then
+        (( ${#files[@]} == 3 && ${#jobs[@]} == 2 ))
+        queued "$drive_hash" DriveBook.fb2 usb-drive Offline/Fiction
+        sha256sum -c queued.sha256 >/dev/null
+    else
+        (( ${#files[@]} == 6 && ${#jobs[@]} == 1 ))
+        absent "$root/jobs/$drive_hash"
+    fi
+    for id in "$uuid" "$drive_uuid"; do
+        if [[ -z $id ]]; then continue; fi
+        [[ ! -L $archive/$id.fb2 && ! -L $archive/$id.metadata &&
+           -L $archive/$id.epub && $archive/$id.epub -ef $library/$id.epub &&
+           $(readlink "$archive/$id.epub") == "../../remarkable/xochitl/$id.epub" ]]
+    done
 }
+
+scan_drive() {
+    local drive=$PWD/drive
+    mkdir "$drive"
+    mount -t tmpfs tmpfs "$drive"
+    mkdir -p "$drive/Import/Offline/Fiction"
+    cp DriveBook.fb2 "$drive/Import/Offline/Fiction/"
+    cp SampleFB2.fb2 "$drive/Import/Renamed.fb2"
+    mount -t tmpfs -o remount,ro tmpfs "$drive"
+    awk -v drive="$drive" '$2 == drive && $3 == "tmpfs" && $4 ~ /^ro,/ { found=1 }
+        END { exit !found }' /proc/mounts
+    offline
+    # No registrar in this one-shot scan. Only the enabled unit may recover
+    # the job on the next boot, with the drive already disconnected.
+    "$daemon" --root "$root" --library "$library" --converter "$converter" \
+        --import-drive "$drive" > drive.log 2>&1 || { cat drive.log; return 1; }
+    cat drive.log
+    grep -Fxq "$hash: duplicate of $uuid at \"My files/$sample_path\"" drive.log
+    cmp DriveBook.fb2 "$drive/Import/Offline/Fiction/DriveBook.fb2"
+    cmp SampleFB2.fb2 "$drive/Import/Renamed.fb2"
+    umount "$drive"
+    rmdir "$drive"
+}
+
+if [[ $# == 0 ]]; then
+    bootstrap
+    mount_state > mounts
+    test -s mounts
+    vellum add --no-progress "$PWD/base.apk"
+    running base.apk r0
+    shopt -s nullglob
+    mkdir "$root/staging/sample"
+    cp SampleFB2.fb2 "$root/staging/sample/payload"
+    printf '%s\n' '{"originalName":"SampleFB2.fb2","source":"local","destination":"Vellum/Harbour"}' \
+        > "$root/staging/sample/metadata.json"
+    mv "$root/staging/sample" "$root/inbox/"
+    for ((i=0; i<30; i++)); do
+        if [[ -s $root/jobs/$hash/book.epub ]]; then break; fi
+        sleep 1
+    done
+    test "$i" -lt 30
+    queued "$hash" SampleFB2.fb2 local Vellum/Harbour
+    echo "Converted before broker startup"
+    register "$hash" SampleFB2.fb2 local
+    uuid=$registered
+    chain "$uuid" "$sample_path" > sample.chain
+    echo "Receipt: $uuid"
+
+    # Stop the watcher to release its exclusive lock, leaving it enabled.
+    systemctl stop fb2d
+    systemctl is-enabled --quiet fb2d
+    mkdir -p "$library/$uuid"
+    ink=$library/$uuid/$(cat /proc/sys/kernel/random/uuid).rm
+    printf 'disposable pen strokes\n' > "$ink"
+    sha256sum "$ink" >> native.sha256
+    native_intact
+    sha256sum "$library"/*.metadata "$library"/*.content > before-scan.sha256
+    sed 's/The Tide Post/DriveBook/g' SampleFB2.fb2 > DriveBook.fb2
+    drive_hash=$(digest DriveBook.fb2)
+    test "$drive_hash" != "$hash"
+    scan_drive
+    sha256sum "$root/jobs/$drive_hash"/{book.epub,original.fb2,metadata.json} > queued.sha256
+
+    # A separate uncertain registration is never safe to retry, even when
+    # XOVI becomes available again. Also retain rejected and partial inputs.
+    cp SampleFB2.fb2 "$root/staging/queued"
+    printf '\n' >> "$root/staging/queued"
+    uncertain=$root/jobs/$(digest "$root/staging/queued")
+    mkdir "$uncertain"
+    touch "$uncertain/registering"
+    mv "$root/staging/queued" "$uncertain/original.fb2"
+    echo rejected > "$root/rejected/fixture"
+    echo partial > "$root/staging/.partial"
+    sha256sum "$uncertain"/{registering,original.fb2} "$root/rejected/fixture" \
+        "$root/staging/.partial" >> private.sha256
+    preserved
+    sha256sum -c before-scan.sha256 >/dev/null
+    printf '%s\n' "$boot_id" "$uuid" "$ink" "$uncertain" > boot.id
+    sha256sum boot.id mounts installed artifacts.sha256 SampleFB2.fb2 DriveBook.fb2 \
+        sample.chain queued.sha256 native.sha256 private.sha256 > resume.sha256
+    echo "VELLUM_REBOOT $boot_id"
+    sync
+    systemctl reboot
+    exit 0
+fi
+
+shopt -s nullglob
+sha256sum -c resume.sha256
+mapfile -t state < boot.id
+[[ ${state[0]} =~ $uuid_re && ${state[0]} != "$boot_id" && ${state[1]} =~ $uuid_re ]]
+uuid=${state[1]}
+ink=${state[2]}
+uncertain=${state[3]}
+drive_hash=$(digest DriveBook.fb2)
+running base.apk r0
+preserved
+echo "VELLUM_RESUMED $boot_id"
+register "$drive_hash" DriveBook.fb2 usb-drive
+drive_uuid=$registered
+test "$uuid" != "$drive_uuid"
+chain "$drive_uuid" "$drive_path" > drive.chain
+# Xochitl is stopped again. Pin even mutable files byte-for-byte through
+# upgrade, re-enable, ordinary removal, reinstall and purge.
+cat native.sha256
+sha256sum "$library"/*.metadata "$library"/*.content >> native.sha256
+preserved
+echo "Drive receipt: $drive_uuid"
 
 # Adding a newer local APK invokes apk's upgrade transaction and hooks.
 previous=$invocation
+sha256sum -c artifacts.sha256
 vellum add --no-progress "$PWD/upgrade.apk"
-running
-[[ $revision -gt $first_revision && $invocation != "$previous" ]]
-upgraded=$version
+running upgrade.apk r1
+test "$invocation" != "$previous"
 preserved
 
-# A duplicate at root after the upgrade's restart must not move or replace the book.
-cp "$base.fb2" "$root/staging/again"
-mv "$root/staging/again" "$root/inbox/again.fb2"
-for ((i=0; i<30; i++)); do
-    if journalctl -b --no-pager "_SYSTEMD_INVOCATION_ID=$invocation" |
-        grep -Fq "duplicate of $uuid at \"My files/Vellum/Harbour/SampleFB2\""; then break; fi
-    sleep 1
-done
-test "$i" -lt 30
-test ! -e "$root/inbox/again.fb2"
-test ! -e "$root/jobs/$hash"
-preserved
-echo "Offline duplicate kept $uuid"
+# Re-submit both originals at root after the upgrade's restart. Wait for
+# claim cleanup too: the duplicate log precedes removal of pending/.
+duplicate() {
+    local id=$1 path=$2 i
+    cp "$archive/$id.fb2" "$root/staging/again"
+    mv "$root/staging/again" "$root/inbox/again.fb2"
+    for ((i=0; i<30; i++)); do
+        if logged "duplicate of $id at \"My files/$path\"" && [[ ! -e $root/pending ]]; then break; fi
+        sleep 1
+    done
+    test "$i" -lt 30
+    absent "$root/inbox/again.fb2"
+    preserved
+    echo "Offline duplicate kept $id"
+}
+duplicate "$uuid" "$sample_path"
+duplicate "$drive_uuid" "$drive_path"
 
 # Model an OS replacement: /home survives but the installed system unit,
 # enablement and Vellum marker are gone. Test both recovery and a repeat call.
@@ -207,37 +441,34 @@ rm "$unit" /etc/vellum/reenabled
 systemctl daemon-reload
 mount-restore
 reject needed vellum reenable status
+preserved
 for pass in 1 2; do
+    previous=$invocation
     echo "Vellum re-enable $pass"
     vellum reenable > reenable.log 2>&1
     cat reenable.log
     # Vellum 0.3.3 can return success after a failed hook.
     if grep -q 'warning:' reenable.log; then false; fi
     test "$(vellum reenable status)" = ok
-    running
-    test "$version" = "$upgraded"
+    running upgrade.apk r1
+    test "$invocation" != "$previous"
     preserved
 done
 
 removed() {
-    test "$(mount_state)" = "$mounts"
-    test "$(vellum info -v)" = "$installed"
+    test "$(mount_state)" = "$(cat mounts)"
+    test "$(vellum info -v)" = "$(cat installed)"
     test ! -e "/proc/$pid"
     test "$(systemctl show -p LoadState --value fb2d)" = not-found
-    for path in "$unit" /etc/systemd/system/multi-user.target.wants/fb2d.service \
-        "$vellum_root/bin/fb2d" "$vellum_root/bin/fb2-convert" \
-        "$vellum_root/share/remarkable-fb2/native-register.sh"; do
-        [[ ! -e $path && ! -L $path ]]
-    done
-    native_intact
+    absent "$unit" /etc/systemd/system/multi-user.target.wants/fb2d.service "${owned[@]}"
 }
 
 vellum del remarkable-fb2
 removed
 preserved
+sha256sum -c artifacts.sha256
 vellum add --no-progress "$PWD/upgrade.apk"
-running
-test "$version" = "$upgraded"
+running upgrade.apk r1
 preserved
 
 # Alongside the real EPUB link, include links to native ink, the whole
@@ -247,8 +478,9 @@ ln -s "$library" "$root/staging/native"
 ln -s "$library/missing.epub" "$root/library/dangling.epub"
 vellum purge remarkable-fb2
 removed
-[[ ! -e $root && ! -L $root ]]
-test ! -e "$library/missing.epub"
+absent "$root" "$library/missing.epub"
+native_intact
+offline
 echo "Vellum lifecycle passed; native book and annotation unchanged"
 
 # Only now enable stock web access, for an independent listing after restart.

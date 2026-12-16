@@ -1,31 +1,67 @@
-"""Host-only staging and final listing checks; no packages, network or emulator required."""
+"""Host-only staging, reboot and listing checks; no packages, network or emulator required."""
 
+import hashlib
 import json
 from pathlib import Path
 import runpy
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 
 SMOKE = runpy.run_path(str(Path(__file__).with_name("smoke-vellum.py")))
+WEB = SMOKE["WEB"]
 BOOK = "84a4b46f-69cc-4b7e-aacd-bfe3b87bece5"
 FOLDER = "dffcf136-7f25-469f-9506-2e91a9bfbdb2"
 HARBOUR = "dd933a53-d590-4beb-a0f7-5ebccbfc6dbf"
+OFFLINE = "91d7d478-efb3-4f40-a81c-9f37f0d19790"
+FICTION = "dda9a360-1ed7-43f0-8d81-dacc84c02660"
+DRIVE = "73f410da-283b-483d-9e23-4ec5263dbe45"
+BEFORE = "34940e95-33cc-4190-a3cc-372c5a37d806"
+AFTER = "4bc1ec82-a8f1-4bcb-b372-89515b11050d"
+PROMPT = "\x1b[6nroot@remarkable-paper-pro:~# "
+KERNEL = "Starting kernel ...\r\n"
+COMMAND = b"exec bash /home/root/vellum-test/vellum-guest.sh"
+REBOOT = f"VELLUM_REBOOT {BEFORE}\r\n"
+RESUMED = f"VELLUM_RESUMED {AFTER}\r\n"
+RECEIPT = f"Receipt: {BOOK}\r\n"
+DRIVE_RECEIPT = f"Drive receipt: {DRIVE}\r\n"
+PASSED = "Vellum lifecycle passed; native book and annotation unchanged\r\n"
+READY = "WEB_READY\n"
+LOG = RECEIPT + REBOOT + KERNEL + RESUMED + DRIVE_RECEIPT + PASSED + READY
 
 
-class Vellum(unittest.TestCase):
+class TemporaryGuest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
+        quiet = patch("builtins.print")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+
+class Staging(TemporaryGuest):
+    def setUp(self):
+        super().setUp()
         self.home = self.work / "home"
-        self.artifacts = self.work / "artifacts"
+        self.artifacts = self.work / "vellum-test"
         self.artifacts.mkdir()
+        self.output = self.work / "staged"
+        self.output.mkdir()
         for name in ("base.apk", "upgrade.apk", "vellum-dev.rsa"):
             (self.artifacts / name).write_text(name)
         self.public = self.artifacts / "vellum-dev.rsa.pub"
         self.public.write_text("-----BEGIN PUBLIC KEY-----\nVEVTVA==\n-----END PUBLIC KEY-----\n")
+        self.candidate = self.work / "aarch64/remarkable-fb2-0.1.0_alpha-r0.apk"
+        self.candidate.parent.mkdir()
+        self.candidate.write_bytes((self.artifacts / "base.apk").read_bytes())
+        self.key = self.work / self.public.name
+        self.key.write_bytes(self.public.read_bytes())
+        self.record = self.work / "package-build.txt"
+        self.record.write_text("vbuild command\n" + "".join(
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(self.work)}\n"
+            for p in (self.candidate, self.key)))
 
     def stage(self):
         stage = SMOKE["stage"]
@@ -33,13 +69,18 @@ class Vellum(unittest.TestCase):
             stage(self.home, self.artifacts)
 
     def test_stage_only_expected_inputs(self):
+        (self.candidate.parent / "remarkable-fb2-old-r0.apk").write_text("stale")
         self.stage()
         test = self.home / "root/vellum-test"
         self.assertEqual({p.name for p in test.iterdir()}, {
             ".disposable", "vellum-guest.sh", "base.apk", "upgrade.apk", "vellum-dev.rsa.pub",
-            "SampleFB2.fb2", "sample.sha256",
+            "SampleFB2.fb2", "sample.sha256", "artifacts.sha256",
         })
+        self.assertEqual((test / "artifacts.sha256").read_text(), "".join(
+            f"{hashlib.sha256((self.artifacts / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in ("base.apk", "upgrade.apk", self.public.name)))
         self.assertEqual((test / "sample.sha256").read_text().strip(), SMOKE["FILES"]["DEMO_SHA"])
+        self.assertFalse((self.home / "root/native").exists())
         self.assertFalse((self.home / "root/.local").exists())
         self.assertFalse((self.home / "root/.vellum").exists())
 
@@ -49,33 +90,204 @@ class Vellum(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "regular test artifact"):
             self.stage()
 
+    def test_never_stage_over_simulator_helpers(self):
+        native = self.home / "root/native"
+        native.mkdir(parents=True)
+        (native / ".fb2-enabled").touch()
+        with self.assertRaisesRegex(ValueError, "empty disposable home"):
+            self.stage()
+        self.assertFalse((self.home / "root/vellum-test").exists())
+
     def test_reject_non_public_key(self):
         self.public.write_text("wrong key type")
         with self.assertRaisesRegex(ValueError, "public signing key"):
             self.stage()
 
-    def test_require_purge_before_listing(self):
-        (self.work / "console.log").write_text(f"Receipt: {BOOK}\n")
-        with self.assertRaisesRegex(RuntimeError, "purge"):
-            SMOKE["verify"](self.work, Mock())
+    def test_reject_replaced_candidate_or_key(self):
+        for path in (self.artifacts / "base.apk", self.candidate, self.public, self.key):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.write_bytes(original.replace(b"VEVTVA", b"QUJDRA") + b"\n")
+                with self.assertRaisesRegex(ValueError, "recorded build output"):
+                    SMOKE["stage_artifacts"](self.output, self.artifacts)
+                path.write_bytes(original)
 
-    def test_listing_must_match_pre_purge_receipt(self):
-        (self.work / "console.log").write_text(
-            f"Receipt: {BOOK}\nVellum lifecycle passed; native book and annotation unchanged\n")
-        relay = Mock()
+    def test_reject_stale_or_ambiguous_build_record(self):
+        original = self.record.read_text()
+        for invalid in (original * 2, original.replace("aarch64", "armv7"),
+                        original.replace(self.key.name, "other.pub")):
+            with self.subTest(record=invalid), self.assertRaises(ValueError):
+                self.record.write_text(invalid)
+                SMOKE["stage_artifacts"](self.output, self.artifacts)
 
-        def listing(book):
-            return [(200, {}, json.dumps([{"ID": uid, "Parent": parent, "VisibleName": name,
-                                          "fileType": kind}])) for uid, parent, name, kind in (
-                (FOLDER, "", "Vellum", ""), (HARBOUR, FOLDER, "Harbour", ""),
-                (book, HARBOUR, "SampleFB2", "epub"))]
+    def test_reject_linked_canonical_build(self):
+        self.candidate.unlink()
+        self.candidate.symlink_to(self.artifacts / "base.apk")
+        with self.assertRaisesRegex(ValueError, "regular test artifact"):
+            self.stage()
 
-        with patch.dict(SMOKE["WEB"], web_overlay=Mock(return_value=True)):
-            relay.exchange.side_effect = listing(BOOK)
-            SMOKE["verify"](self.work, relay)
-            relay.exchange.side_effect = listing("12345678-aaaa-bbbb-cccc-0123456789ab")
-            with self.assertRaisesRegex(RuntimeError, "Wrong EPUB"):
-                SMOKE["verify"](self.work, relay)
+    def test_reject_base_as_upgrade(self):
+        (self.artifacts / "upgrade.apk").write_bytes(self.candidate.read_bytes())
+        with self.assertRaisesRegex(ValueError, "distinct upgrade"):
+            self.stage()
+
+
+class Console(TemporaryGuest):
+    def setUp(self):
+        super().setUp()
+        (self.work / "serial").touch()
+
+    def boot(self, *chunks, mode="vellum"):
+        self.serial = Mock()
+        self.serial.recv.side_effect = [c.encode() for c in chunks] + [b""]
+        return WEB["boot"](self.serial, self.work, Mock(), mode)
+
+    def test_same_console_fragmented_prompts_and_markers(self):
+        chunks = [KERNEL + PROMPT[:8], PROMPT[8:], "\r\n" + RECEIPT + REBOOT[:19],
+                  REBOOT[19:] + PROMPT + "\r\nU-Boot\r\n" + KERNEL[:5], KERNEL[5:] + PROMPT,
+                  "\r\n" + RESUMED[:-1], "\n" + DRIVE_RECEIPT + PASSED + "WEB_", "READY\n"]
+        self.assertIs(self.boot(*chunks), False)
+        self.serial.connect.assert_called_once_with(str(self.work / "serial"))
+        self.assertEqual(self.serial.sendall.call_args_list, [
+            call(COMMAND + b"\r"), call(COMMAND + b" resume\r")])
+        self.serial.settimeout.assert_called_with(45)
+        self.assertEqual((self.work / "console.log").read_bytes(), "".join(chunks).encode())
+        self.assertEqual(SMOKE["receipts"]("".join(chunks)), (BOOK, DRIVE))
+
+    def test_early_kernel_uptime_also_proves_a_fresh_boot(self):
+        startup = "[    0.231771] driver warning\r\n[    0.232536] another warning\r\n"
+        self.assertIs(self.boot(PROMPT, REBOOT, startup + PROMPT, RESUMED + READY), False)
+        self.serial.sendall.assert_called_with(COMMAND + b" resume\r")
+
+    def test_never_resume_from_stale_evidence(self):
+        for invalid in (PROMPT, REBOOT + PROMPT, REBOOT + PROMPT + "\r\n" + KERNEL,
+                        REBOOT + "[   90.1234] shutting down\r\n" + PROMPT,
+                        "echo " + REBOOT + KERNEL + PROMPT, REBOOT * 2 + KERNEL + PROMPT,
+                        REBOOT.replace(BEFORE, "bad") + KERNEL + PROMPT, RESUMED, READY):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(RuntimeError):
+                    self.boot(KERNEL + PROMPT, invalid, RESUMED + READY)
+                self.serial.sendall.assert_called_once_with(COMMAND + b"\r")
+
+    def test_reject_stale_failed_or_unconfirmed_resume(self):
+        for invalid in ("", RESUMED.replace(AFTER, BEFORE), RESUMED.replace(AFTER, "bad"),
+                        "echo " + RESUMED, RESUMED * 2, "WEB_FAILED 2\n", REBOOT, KERNEL):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                self.boot(PROMPT, REBOOT + KERNEL + PROMPT, invalid + READY)
+
+    def test_reject_simulator_startup_and_fb2_relay(self):
+        for line in ("NATIVE_READY", "NATIVE_FAILED", "/home/root/native/native-register.sh",
+                     "sim-register.sh", "native-fb2d.service", "WEB_READY FB2"):
+            with self.subTest(line=line), self.assertRaises(RuntimeError):
+                self.boot(PROMPT, REBOOT + KERNEL + PROMPT, RESUMED + line + "\r\n" + READY)
+
+    def test_reboot_timeout_without_resending_input(self):
+        self.serial = Mock()
+        clock = Mock(return_value=0)
+
+        def timeout(_):
+            clock.return_value += 60
+            raise TimeoutError
+
+        chunks = iter([PROMPT.encode(), REBOOT.encode()])
+        self.serial.recv.side_effect = lambda size: next(chunks, None) or timeout(size)
+        with patch.object(WEB["time"], "monotonic", clock), self.assertRaisesRegex(
+                RuntimeError, "kernel startup"):
+            WEB["boot"](self.serial, self.work, Mock(), "vellum")
+        self.serial.sendall.assert_called_once_with(COMMAND + b"\r")
+        self.assertEqual(clock.return_value, 240)
+
+    def test_other_modes_keep_one_shot_web_startup(self):
+        for mode in ("stock", "native", "koreader"):
+            with self.subTest(mode=mode):
+                self.assertIs(self.boot(PROMPT, "NATIVE_READY\r\nWEB_READY FB2\n", mode=mode), True)
+                self.serial.sendall.assert_called_once_with(f"exec bash /home/.sim-web.sh {mode}\r".encode())
+
+
+class Listings(TemporaryGuest):
+    def setUp(self):
+        super().setUp()
+        self.log = self.work / "console.log"
+        self.log.write_bytes(LOG.encode())
+        self.relay = Mock()
+        self.stock = Mock(return_value=True)
+        guard = patch.dict(WEB, stock_asset=self.stock)
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.docs = {}
+        for uid, parent, name in ((OFFLINE, "", "Offline"), (FOLDER, "", "Vellum"),
+                                  (HARBOUR, FOLDER, "Harbour"), (FICTION, OFFLINE, "Fiction"),
+                                  (BOOK, HARBOUR, "SampleFB2"), (DRIVE, FICTION, "DriveBook")):
+            doc = {"ID": uid, "Parent": parent, "VisibleName": name}
+            if uid in (BOOK, DRIVE):
+                doc.update(Type="DocumentType", fileType="epub")
+            else:
+                doc.update(Type="CollectionType")
+            self.docs.setdefault(parent, []).append(doc)
+
+        def exchange(request):
+            parent = request.split()[1].decode().removeprefix("/documents/")
+            return 200, {}, json.dumps(self.docs[parent])
+
+        self.relay.exchange.side_effect = exchange
+
+    def verify(self):
+        SMOKE["verify"](self.work, self.relay)
+
+    def test_both_branches_only_once(self):
+        self.verify()
+        self.stock.assert_called_once_with(self.relay)
+        self.assertEqual(self.relay.exchange.call_count, 5)
+
+    def test_require_exact_phase_evidence_before_web(self):
+        for marker in (RECEIPT, REBOOT, RESUMED, DRIVE_RECEIPT, PASSED, READY):
+            for replacement in ("", marker * 2, "echo " + marker):
+                with self.subTest(marker=marker, replacement=replacement), self.assertRaises(RuntimeError):
+                    self.log.write_bytes(LOG.replace(marker, replacement).encode())
+                    self.verify()
+        for invalid in (LOG.replace(DRIVE, BOOK), LOG.replace(AFTER, BEFORE),
+                        LOG.replace(BOOK, "invalid"), LOG.replace(READY, "WEB_READY FB2\n"),
+                        DRIVE_RECEIPT + LOG.replace(DRIVE_RECEIPT, "")):
+            with self.subTest(log=invalid), self.assertRaises(RuntimeError):
+                self.log.write_bytes(invalid.encode())
+                self.verify()
+        self.stock.assert_not_called()
+        self.relay.exchange.assert_not_called()
+
+    def test_require_stock_asset(self):
+        self.stock.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "Stock JavaScript"):
+            self.verify()
+        self.relay.exchange.assert_not_called()
+
+    def test_reject_wrong_uuid_notebook_raw_or_misplaced_book(self):
+        for parent in (HARBOUR, FICTION):
+            for change in ({"ID": AFTER}, {"ID": "bad"}, {"Parent": ""}, {"VisibleName": "Other"},
+                           {"fileType": "fb2"}, {"fileType": "notebook"}, {"Type": "CollectionType"}):
+                with self.subTest(parent=parent, change=change), patch.dict(self.docs[parent][0], change):
+                    with self.assertRaises(RuntimeError):
+                        self.verify()
+
+    def test_reject_extra_demo_duplicates_and_invalid_folders(self):
+        for parent, entries in self.docs.items():
+            for extra in (entries[0], dict(entries[0], ID=AFTER, VisibleName="Reference"),
+                          dict(entries[0], ID=AFTER, VisibleName="Demo.fb2", fileType="notebook")):
+                with self.subTest(parent=parent, extra=extra), self.assertRaises(RuntimeError):
+                    entries.append(extra)
+                    try:
+                        self.verify()
+                    finally:
+                        entries.pop()
+        for change in ({"ID": FOLDER}, {"VisibleName": "Vellum"}, {"fileType": "notebook"},
+                       {"Parent": BOOK}, {"Type": "DocumentType"}):
+            with patch.dict(self.docs[""][0], change), self.assertRaises(RuntimeError):
+                self.verify()
+
+    def test_reject_failed_listing(self):
+        self.relay.exchange.side_effect = None
+        self.relay.exchange.return_value = 503, {}, b"[]"
+        with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+            self.verify()
 
 
 if __name__ == "__main__":

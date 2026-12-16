@@ -64,10 +64,10 @@ handles EPUB and PDF. It refuses RMDOC because Librarian 0.4.0 uses
 Stock RMDOC web uploads are unaffected.
 The [packaged service](src/packages/remarkable-fb2/fb2d.service)
 waits for Xochitl and Librarian before starting a registration. See
-[Vellum activation and testing](docs/vellum.md). `make package` stages the
-binaries, registrar, folder resolver, service, [MIT license and third-party
-notices](docs/redistribution.md) with the recipe. APK creation requires `vbuild`
-on the host.
+[Vellum activation and testing](docs/vellum.md). `make package` runs `vbuild`
+in the packaging container and signs an ARM64 APK containing the binaries,
+registrar, folder resolver, service, [MIT license and third-party
+notices](docs/redistribution.md).
 
 **Recovery.** Look for `library/<uuid>.metadata` in the private root, not
 an ongoing `jobs/<hash>/` entry. FB2 also leaves a byte-identical `.fb2`
@@ -96,12 +96,11 @@ This tests Xochitl, not physical USB networking.
 
 ## Verification and limitations
 
-- [Vellum dependency check](docs/vellum.md): `python3 -B scripts/smoke-vellum.py`
-  installed the stable packages including Librarian 0.4.0-r0 on a fresh
-  Paper Pro 3.27.1.0. The staged service converted FB2 before broker
-  startup and imported it without the web interface. After a duplicate and
-  restart, the receipt and Xochitl listing agreed on the UUID in
-  `Vellum/Harbour`. This tested `package()` output, not APK installation.
+- [Signed Vellum lifecycle](docs/vellum.md): `make package-test` installed
+  the signed APK on a disposable Paper Pro 3.27.1.0. The service started
+  automatically after reboot and registered the queued drive book once
+  XOVI was reactivated. The stock listing after upgrade and purge matched
+  both offline receipt UUIDs in `Vellum/Harbour` and `Offline/Fiction`.
 - All 35 Rust tests passed, and both ARM64 musl binaries built. Coverage
   includes Cyrillic UTF-8 and Windows-1251, chapter targets, notes, covers,
   1,024 illustrations, malformed files, duplicate sources, drive removal,

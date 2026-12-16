@@ -33,7 +33,7 @@ IMPORT_HOOK = b"T.useMemo(()=>({exportFile:f,importFiles:p}),[f,p])"
 MAX_UPLOAD = 15 * 1024 * 1024
 
 
-def web_overlay(relay):
+def stock_asset(relay):
     """Pin the actual served asset. The firmware and daemon gates are in web-guest.sh."""
     status, headers, data = relay.exchange(
         b"GET /assets/index.js HTTP/1.1\r\nHost: 10.11.99.1\r\nConnection: close\r\n\r\n"
@@ -42,6 +42,14 @@ def web_overlay(relay):
             or hashlib.sha256(data).hexdigest() != STOCK_JS or data.count(IMPORT_HOOK) != 1):
         print("Unrecognized stock web asset; FB2 uploads disabled.", flush=True)
         return None
+    return status, headers, data
+
+
+def web_overlay(relay):
+    asset = stock_asset(relay)
+    if not asset:
+        return None
+    status, headers, data = asset
     try:
         hook = (ROOT / "scripts/web-import.js").read_bytes()
     except OSError as exc:
@@ -99,17 +107,71 @@ def stage(work, populate):
     populate(samples, work / "home")
 
 
-def boot(serial, work, process, mode):
-    from eink_emulator.qmp import QMPClient
+class VellumBoot:
+    """Consume each console line once. Never send input during a reboot."""
 
-    # The package test runs all install, upgrade and removal hooks before HTTP.
-    deadline = time.monotonic() + (600 if mode == "vellum" else 240)
+    def __init__(self):
+        self.phase = "initial prompt"
+        self.pending = b""
+        self.boot_id = None
+        self.deadline = time.monotonic() + 240
+
+    def receive(self, serial, chunk):
+        *lines, self.pending = (self.pending + chunk).split(b"\n")
+        for raw in lines:
+            line = raw.rstrip(b"\r").decode(errors="replace")
+            if (self.phase == "ready" or "WEB_FAILED" in line
+                    or re.search(r"NATIVE_(?:READY|FAILED)|/home/root/native/|native-fb2d|sim-register\.sh", line)):
+                raise RuntimeError(f"Unexpected Vellum console output: {line}")
+            if line.startswith("VELLUM_REBOOT"):
+                match = re.fullmatch(rf"VELLUM_REBOOT ({FOLDER_ID})", line)
+                if self.phase != "reboot request" or not match:
+                    raise RuntimeError(f"Invalid reboot request: {line}")
+                self.boot_id = match[1]
+                self.phase = "kernel startup"
+                self.deadline = time.monotonic() + 240
+            elif line == "Starting kernel ..." or re.match(r"\[\s*0\.\d+\] ", line):
+                # A getty can respawn on the old boot. Require U-Boot's
+                # kernel handoff or a fresh kernel uptime before the prompt.
+                if self.phase == "kernel startup":
+                    self.phase = "new prompt"
+                elif self.phase not in ("initial prompt", "new prompt"):
+                    raise RuntimeError("Unexpected kernel restart")
+            elif line.startswith("VELLUM_RESUMED"):
+                match = re.fullmatch(rf"VELLUM_RESUMED ({FOLDER_ID})", line)
+                if self.phase != "resume confirmation" or not match or match[1] == self.boot_id:
+                    raise RuntimeError(f"Invalid resume confirmation: {line}")
+                self.phase = "stock web"
+            elif line.startswith("WEB_READY"):
+                if self.phase != "stock web" or line != "WEB_READY":
+                    raise RuntimeError(f"Unexpected web readiness during {self.phase}: {line}")
+                self.phase = "ready"
+
+        # The login shell doesn't terminate its prompt with a newline. Consume
+        # it here so neither its echo nor an earlier boot can trigger resume.
+        if self.phase in ("initial prompt", "new prompt") and re.search(rb"root@[\w.-]+:~# $", self.pending):
+            resume = self.phase == "new prompt"
+            print("Resuming Vellum checks" if resume else "Testing signed Vellum packages offline", flush=True)
+            command = b"exec bash /home/root/vellum-test/vellum-guest.sh"
+            serial.sendall(command + (b" resume\r" if resume else b"\r"))
+            self.pending = b""
+            self.phase = "resume confirmation" if resume else "reboot request"
+            self.deadline = time.monotonic() + 600
+        if self.phase == "ready" and self.pending:
+            raise RuntimeError("Unexpected data after stock WEB_READY")
+        if len(self.pending) > 65536:
+            raise RuntimeError("Overlong Vellum console line")
+
+
+def boot(serial, work, process, mode):
+    deadline = time.monotonic() + 240
     while not (work / "serial").exists():
         if process.poll() is not None or time.monotonic() > deadline:
             raise RuntimeError("QEMU did not open the console")
         time.sleep(0.1)
     serial.connect(str(work / "serial"))
     # Wait for Linux: input during U-Boot interrupts startup.
+    vellum = VellumBoot() if mode == "vellum" else None
     sent = False
     output = b""
     tap_at = time.monotonic() + 14
@@ -117,6 +179,8 @@ def boot(serial, work, process, mode):
         # Only the disposable extension demos need input during their long
         # setup. Never synthesize taps into a user's saved library.
         if mode not in ("stock", "vellum") and time.monotonic() > tap_at:
+            from eink_emulator.qmp import QMPClient
+
             with QMPClient(work / "qmp.sock", 5) as qmp:
                 qmp.execute("input-send-event", {"events": [
                     {"type": "abs", "data": {"axis": "x", "value": 26000}},
@@ -140,13 +204,17 @@ def boot(serial, work, process, mode):
         output = (output + chunk)[-4096:]
         if sent:
             print(chunk.decode(errors="replace"), end="", flush=True)
+        if vellum:
+            vellum.receive(serial, chunk)
+            if vellum.phase == "ready":
+                serial.settimeout(45)
+                return False
+            sent = vellum.phase not in ("initial prompt", "kernel startup", "new prompt")
+            deadline = vellum.deadline
+            continue
         if not sent and re.search(rb"root@[\w.-]+:~# ", output):
-            if mode == "vellum":
-                print("Guest booted, testing signed Vellum packages offline", flush=True)
-                serial.sendall(b"exec bash /home/root/vellum-test/vellum-guest.sh\r")
-            else:
-                print("Guest booted, starting web interface", flush=True)
-                serial.sendall(f"exec bash /home/.sim-web.sh {mode}\r".encode())
+            print("Guest booted, starting web interface", flush=True)
+            serial.sendall(f"exec bash /home/.sim-web.sh {mode}\r".encode())
             sent = True
         if b"WEB_FAILED" in output:
             break
@@ -156,6 +224,9 @@ def boot(serial, work, process, mode):
             if mode == "native":
                 print("Native import ready. See console.log for UUIDs.", flush=True)
             return bool(ready[1])
+    if vellum:
+        raise RuntimeError(f"Guest stopped or timed out waiting for {vellum.phase}: "
+                           f"{output[-500:].decode(errors='replace')}")
     detail = output.split(b"exec bash /home/.sim-web.sh")[-1]
     raise RuntimeError(f"Guest startup failed: {detail[-500:].decode(errors='replace')}")
 

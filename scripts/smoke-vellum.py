@@ -54,19 +54,52 @@ def fetch(directory):
     print("APKINDEX.tar.gz SHA-256:", hashlib.sha256(index).hexdigest(), flush=True)
 
 
+def artifact_bytes(source):
+    if source.is_symlink() or not source.is_file() or not source.stat().st_size:
+        raise ValueError(f"Expected a regular test artifact: {source}. Run make package-test.")
+    return source.read_bytes()
+
+
+def stage_artifacts(test, artifacts):
+    # package.sh records one release candidate, even if dist contains older APKs.
+    dist = artifacts.parent
+    record = artifact_bytes(dist / "package-build.txt").decode()
+    candidates = re.findall(
+        r"^[0-9a-f]{64}  (aarch64/remarkable-fb2-[\w.+-]+-r[0-9]+\.apk)$", record, re.M)
+    if len(candidates) != 1:
+        raise ValueError("Expected one aarch64 candidate in package-build.txt")
+    canonical = {"base.apk": candidates[0], "vellum-dev.rsa.pub": "vellum-dev.rsa.pub"}
+    hashes = {}
+    for name in ("base.apk", "upgrade.apk", "vellum-dev.rsa.pub"):
+        source = artifacts / name
+        data = artifact_bytes(source)
+        if name.endswith(".pub") and not re.fullmatch(
+                rb"-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]+-----END PUBLIC KEY-----\s*",
+                data):
+            raise ValueError(f"Expected a public signing key: {source}")
+        digest = hashlib.sha256(data).hexdigest()
+        if name in canonical:
+            path = canonical[name]
+            recorded = re.findall(rf"^([0-9a-f]{{64}})  {re.escape(path)}$", record, re.M)
+            if recorded != [digest] or artifact_bytes(dist / path) != data:
+                raise ValueError(f"{name} does not match the recorded build output {path}")
+        hashes[name] = digest
+        (test / name).write_bytes(data)
+    if hashes["upgrade.apk"] == hashes["base.apk"]:
+        raise ValueError("Expected a distinct upgrade APK")
+    manifest = "".join(f"{digest}  {name}\n" for name, digest in hashes.items())
+    (test / "artifacts.sha256").write_text(manifest)
+    print(f"Testing {candidates[0]} and test-only upgrade (SHA-256):\n{manifest}", end="", flush=True)
+
+
 def stage(home, artifacts=ARTIFACTS):
+    # Never layer the package test over an existing home or demo installation.
+    if home.is_symlink() or (home.exists() and any(home.iterdir())):
+        raise ValueError("Expected an empty disposable home")
     test = home / "root/vellum-test"
     test.mkdir(parents=True)
     (test / ".disposable").touch()
-    for name in ("base.apk", "upgrade.apk", "vellum-dev.rsa.pub"):
-        source = artifacts / name
-        if source.is_symlink() or not source.is_file() or not source.stat().st_size:
-            raise ValueError(f"Expected a regular test artifact: {source}. Run make package-test.")
-        if name.endswith(".pub") and not re.fullmatch(
-                rb"-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]+-----END PUBLIC KEY-----\s*",
-                source.read_bytes()):
-            raise ValueError(f"Expected a public signing key: {source}")
-        shutil.copyfile(source, test / name)
+    stage_artifacts(test, artifacts)
     shutil.copyfile(ROOT / "scripts/vellum-guest.sh", test / "vellum-guest.sh")
     shutil.copyfile(ROOT / "scripts/web-guest.sh", home / ".sim-web.sh")
     sample = ROOT / "device-files/SampleFB2.fb2"
@@ -122,26 +155,69 @@ def disposable_command(work):
     return [*command, "-display", "none"]
 
 
-def verify(work, relay):
-    log = (work / "console.log").read_text(errors="replace")
-    if "Vellum lifecycle passed; native book and annotation unchanged" not in log:
+def receipts(log):
+    passed = "Vellum lifecycle passed; native book and annotation unchanged"
+    labels = ("Receipt:", "VELLUM_REBOOT", "VELLUM_RESUMED", "Drive receipt:")
+    prefixes = labels + ("Vellum lifecycle", "WEB_READY", "WEB_FAILED", "NATIVE_")
+    markers = [line for line in log.splitlines() if line.startswith(prefixes)]
+    if passed not in markers:
         raise RuntimeError("Guest did not finish purge and native integrity checks")
-    if not WEB["web_overlay"](relay):
+    # Bind each receipt to its own phase, not a later duplicate or retry.
+    if (markers[len(labels):] != [passed, "WEB_READY"] or any(
+            not re.fullmatch(rf"{label} {WEB['FOLDER_ID']}", line)
+            for label, line in zip(labels, markers))):
+        raise RuntimeError(f"Missing or unexpected lifecycle evidence: {markers}")
+    book, before, after, drive = (line.rsplit(" ", 1)[1] for line in markers[:len(labels)])
+    if before == after or book == drive:
+        raise RuntimeError("Reused boot or receipt UUID")
+    return book, drive
+
+
+def verify(work, relay):
+    book, drive = receipts((work / "console.log").read_text(errors="replace"))
+    if not WEB["stock_asset"](relay):
         raise RuntimeError("Stock JavaScript digest or import hook changed")
-    receipt, = re.findall(rf"Receipt: ({WEB['FOLDER_ID']})\b", log)
-    parent = ""
-    for name in ("Vellum", "Harbour", "SampleFB2"):
+    seen = set()
+
+    def listing(parent, *expected):
         request = f"GET /documents/{parent} HTTP/1.1\r\nHost: 10.11.99.1\r\nConnection: close\r\n\r\n"
         status, _, body = relay.exchange(request.encode())
         if status != 200:
             raise RuntimeError(f"Listing failed: HTTP {status}")
-        entry, = [item for item in json.loads(body) if item["VisibleName"] == name]
-        if entry["Parent"] != parent or not re.fullmatch(WEB["FOLDER_ID"], entry["ID"]):
-            raise RuntimeError(f"Unexpected folder chain: {entry}")
-        print(f"{name}: {entry['ID']} parent={parent}")
-        parent = entry["ID"]
-    if entry["fileType"] != "epub" or entry["ID"] != receipt:
-        raise RuntimeError(f"Wrong EPUB: {entry}")
+        entries = json.loads(body)
+        if not isinstance(entries, list) or len(entries) != len(expected):
+            raise RuntimeError(f"Expected only {expected} under {parent!r}: {entries}")
+        result = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise RuntimeError(f"Invalid listing entry: {entry}")
+            name, uid = entry.get("VisibleName"), entry.get("ID")
+            if (name not in expected or name in result or entry.get("Parent") != parent
+                    or not isinstance(uid, str) or not re.fullmatch(WEB["FOLDER_ID"], uid)
+                    or uid in seen):
+                raise RuntimeError(f"Unexpected folder chain or duplicate: {entry}")
+            seen.add(uid)
+            result[name] = entry
+            print(f"{name}: {uid} parent={parent}")
+        return result
+
+    def folder_id(entry):
+        if (entry.get("Type", "CollectionType") != "CollectionType"
+                or entry.get("fileType") not in (None, "")):
+            raise RuntimeError(f"Expected a folder: {entry}")
+        return entry["ID"]
+
+    root = listing("", "Vellum", "Offline")
+    for outer, inner, title, receipt in (
+        ("Vellum", "Harbour", "SampleFB2", book),
+        ("Offline", "Fiction", "DriveBook", drive),
+    ):
+        outer_id = folder_id(root[outer])
+        inner_id = folder_id(listing(outer_id, inner)[inner])
+        entry = listing(inner_id, title)[title]
+        if (entry["ID"] != receipt or entry.get("fileType") != "epub"
+                or entry.get("Type", "DocumentType") != "DocumentType"):
+            raise RuntimeError(f"Wrong EPUB: {entry}")
 
 
 def main():
