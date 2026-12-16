@@ -13,7 +13,10 @@ the SPDX identifier `MIT`. Third-party components retain their own terms.
   the executable `native-register.sh`, its `native-folder.jq` resolver,
   `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `COPYRIGHT-library.html` under
   `/home/root/.vellum/share/remarkable-fb2/`. The service and installation
-  hooks are project code. The binaries statically include third-party code.
+  hooks are project code. vbuild also installs the OS re-enable hook under
+  `hooks/post-os-upgrade/` and `LICENSE` and `SOURCES` under
+  `licenses/remarkable-fb2/`, relative to `/home/root/.vellum/`.
+  The binaries statically include third-party code.
 - Vellum supplies `mount-utils` separately for `mount-rw` and `mount-restore`.
   `rmpp` and `remarkable-os` are virtual packages for compatibility checks.
   The OS supplies systemd and shell utilities. Vellum supplies
@@ -35,14 +38,56 @@ make test-notices
 
 `make notices` copies `LICENSE` and generates `THIRD-PARTY-NOTICES.txt` and
 `COPYRIGHT-library.html` in `dist/`. Keep all three with standalone binaries.
-`make test-notices` checks the SPDX identifiers, locked dependency list and
-exact payload by running only the recipe's `package()` function in a temporary
-directory. It does not install anything on a tablet.
+`make dist` includes these files. `make test-notices` checks the SPDX
+identifiers, locked dependency list and recipe payload in a temporary
+directory with placeholder binaries. It doesn't run installation hooks.
 
-`make dist` and `make package` also run `make notices`. `make package` stages
-the inputs in `dist/remarkable-fb2/` and needs `vbuild` on the host to create
-the APK. Before publishing, check the APK's license metadata and contents
-against the list above.
+## Build and verify the release candidate
+
+Run `make package-lint` and `make package` from a trusted checkout. The
+[packaging service](../compose.package.yaml) has Docker socket access.
+It uses [vbuild 0.0.39](https://github.com/Eeems/vbuild/tree/0.0.39) to
+generate the APKBUILD and hooks, then runs Vellum's
+[validation and lint scripts](https://github.com/vellum-dev/vellum/tree/ed63966a337ab027eecfa2df768383a2edd83c06/scripts).
+`vbuild all` always asks Docker to pull `:main` for the daemon architecture.
+The builder only supports amd64. [The wrapper](../scripts/package.sh)
+therefore calls `abuild` in the same builder pinned by digest, explicitly
+selecting `linux/amd64`. The recipe compiles both binaries from `Cargo.lock`
+in the pinned Rust 1.100.1 image and regenerates their notices there.
+
+`make package` verifies the development signature and compares the APK
+payload against the build, including both static ARM64 binaries, notices,
+hooks, license metadata and dependencies. It writes:
+
+- `dist/aarch64/remarkable-fb2-0.1.0_alpha-r0.apk` and `dist/vellum-dev.rsa.pub`
+- `dist/remarkable-fb2-0.1.0_alpha.tar.gz` and `dist/package-build.txt`
+  with the command, tools, image identities and SHA-256 hashes
+
+The private development key stays in
+`~/.local/share/remarkable-fb2/package/.config/vbuild/`. Never distribute
+it or use it for a public feed. The [simulator test](vellum.md#reproduce)
+uses the release candidate and a separate test-only revision.
+
+### Source and publication gate
+
+[The source list](../scripts/package-source.sh) excludes the recipe, tests,
+books, simulator and generated artifacts. The packaging image fixes the file
+order, modes, owners and timestamps. After an intentional source change,
+review the inputs and update `sha512sums` in `VELBUILD` using the packaging
+image's GNU tar and gzip. For a mismatched archive the build stops before
+compiling or signing. Don't substitute a GitHub-generated checkout archive.
+
+The repository is private and the release URL doesn't exist yet. For local
+builds, `vbuild gen` checks the public maintainer profile because its
+anonymous homepage probe returns 404 for this project. The wrapper restores
+the project URL in the generated APKBUILD and seeds the distfile cache with
+the verified archive. Both the recipe and installed `SOURCES` retain the
+intended release URL. **Before submission**, make the project page and exact
+archive publicly accessible, then verify the unmodified recipe with an empty
+cache, no credentials and the upstream build workflow. Local builds do not
+prove anonymous fetching.
+
+## Notice sources
 
 [The generator](../scripts/notices.sh) uses the workspace's locked
 `aarch64-unknown-linux-musl` graph. It copies upstream license, copyright and

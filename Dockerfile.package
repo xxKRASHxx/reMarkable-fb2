@@ -1,0 +1,15 @@
+ARG BUILDER=ghcr.io/eeems/vbuild-builder@sha256:d9d3b795b143ce94b7d37dd968dc9af9300693f331385d1df74ba9cb3788faf0
+FROM ${BUILDER}
+ARG BUILDER
+ENV VBUILD_BUILDER=${BUILDER} \
+    VBUILD_VERSION=0.0.39 \
+    VELLUM_REVISION=ed63966a337ab027eecfa2df768383a2edd83c06
+
+RUN apk add --no-cache bash openssl coreutils diffutils tar gzip findutils
+ADD --checksum=sha256:ab90ebbe1b351bc46f514cc046ac696d7478e32b890c3c12b29deb2cca7d9e0e --chmod=755 \
+    https://github.com/Eeems/vbuild/releases/download/${VBUILD_VERSION}/vbuild-x86_64-musl /usr/local/bin/vbuild
+ADD --checksum=sha256:e04c5b99269b6941d24a5e4dde532b39a2f66eb6b8430f6b9a48ab84f9cc9352 \
+    https://api.github.com/repos/vellum-dev/vellum/tarball/${VELLUM_REVISION} /tmp/vellum.tar.gz
+RUN mkdir /opt/vellum && tar -xzf /tmp/vellum.tar.gz -C /opt/vellum \
+        --strip-components=1 --wildcards '*/scripts/*.sh' \
+    && rm /tmp/vellum.tar.gz

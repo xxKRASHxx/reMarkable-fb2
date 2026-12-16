@@ -21,8 +21,10 @@ export PYTHONUNBUFFERED=1
 
 usage() {
 	printf '%s\n' "Usage: scripts/simulator.sh [setup|run|list] [rm1|rm2|ferrari|chiappa]" \
+		"       scripts/simulator.sh prepare" \
 		"       scripts/simulator.sh files" \
 		"       scripts/simulator.sh native-assets" \
+		"  prepare   Build QEMU and the Paper Pro firmware base only (no saved instance)." \
 		"  native-assets  Download pinned simulator extensions and jq with gh." \
 		"            Paper Pro uses native import with these assets and make dist." \
 		"  setup     Prepare the instance and copy device-files/ into My files. Default." \
@@ -187,19 +189,19 @@ ensure_firmware() {
 	fi
 }
 
-ensure_instance() {
-	(cd "$checkout" && ./eink build)
-	if [ ! -f "$checkout/machines/$name/machine.json" ]; then
-		(cd "$checkout" && ./eink create "$name" --model "$model")
-	fi
-}
-
-prepare() {
+prepare_firmware() {
 	export_host_path
 	require_host
 	ensure_checkout
 	ensure_firmware
-	ensure_instance
+	(cd "$checkout" && ./eink build)
+}
+
+prepare() {
+	prepare_firmware
+	if [ ! -f "$checkout/machines/$name/machine.json" ]; then
+		(cd "$checkout" && ./eink create "$name" --model "$model")
+	fi
 }
 
 setup() {
@@ -229,6 +231,12 @@ native-assets)
 setup)
 	select_target "$target"
 	setup
+	;;
+prepare)
+	[ "$#" -eq 1 ] || { usage >&2; exit 1; }
+	select_target ferrari
+	prepare_firmware
+	exec python3 -B "$root/scripts/smoke-vellum.py" --prepare
 	;;
 files)
 	[ "$#" -eq 1 ] || { usage >&2; exit 1; }

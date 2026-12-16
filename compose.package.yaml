@@ -1,0 +1,21 @@
+services:
+  package:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile.package
+    image: remarkable-fb2-package:local
+    working_dir: ${PROJECT_ROOT:?}
+    entrypoint: [bash, scripts/package.sh]
+    environment:
+      CARCH: aarch64
+      VBUILD_DRIVER: docker
+      VBUILD_KEY_NAME: vellum-dev
+      HOME: ${HOME:?}/.local/share/remarkable-fb2/package
+      TMPDIR: ${HOME}/.local/share/remarkable-fb2/package/tmp
+      SOURCE_DATE_EPOCH: "1797379200"
+    # The daemon resolves sibling bind mounts on the host, not in this service.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${PROJECT_ROOT}:${PROJECT_ROOT}
+      - ${HOME}/.local/share/remarkable-fb2/package:${HOME}/.local/share/remarkable-fb2/package

@@ -1,3 +1,2 @@
-.git
-target
-dist
+# Sources, simulator disks and signing material are never image inputs.
+**

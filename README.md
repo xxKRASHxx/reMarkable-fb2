@@ -73,33 +73,62 @@ registration state so you can deliberately reimport the book.
 
 ## Development
 
-Rust runs inside the [development image](Dockerfile). On Linux or Windows
-under WSL, install Docker with Compose. On macOS, keep the checkout under
-your home directory and set up Apple `container` once:
+Rust runs in a native [Docker Compose service](compose.yaml). On Apple
+Silicon, run this once from the repository root:
 
 ```sh
 brew bundle
-container system kernel set --recommended
 ```
 
-From the repository root on either runtime:
+Make starts the [remarkable-fb2 Colima profile](config/colima.yaml) on
+demand. It uses Apple Virtualization, VirtioFS and Rosetta for amd64
+packaging. The Docker socket and CLI configuration are scoped to this
+profile. No Docker Desktop, plugin symlinks or changes to the default
+Docker context are needed. On Linux or WSL, Make uses your existing Docker
+engine with Compose and Buildx.
+
+From the repository root:
 
 ```sh
-make build
 make test
+make test-notices
 make run PKG=fb2-convert FB2='device-files/SampleFB2.fb2 dist/sample.epub'
 make dist
 ```
 
+`make docker-info` checks the engine and plugins. `scripts/dev.sh` opens
+a shell; `scripts/dev.sh cargo check --locked` runs a single command.
+The editor's Cargo shim uses the same checkout path and Docker volume for
+builds and crate downloads. `make env` rebuilds the dev image. `make stop`
+stops this project’s VM on macOS or the dev service on Linux.
+
 The converter uses [fb2epub 0.4.1](https://docs.rs/fb2epub/0.4.1/fb2epub/)
 and refuses to overwrite an existing output. `make device` cross-compiles
-both binaries for ARM64 Linux. `make dist` also copies them to `dist/fb2d`
+both binaries for ARM64 Linux (musl). `make dist` also copies them to `dist/fb2d`
 and `dist/fb2-convert` for the simulator. Repeat it after Rust changes.
 
-`make package` stages the binaries, service, registrar, folder resolver,
-license, notices and recipe in
-`dist/remarkable-fb2/` and requires [vbuild](https://github.com/Eeems/vbuild)
-on the host to build the APK. The [packaged service](docs/simulator.md#inbox-and-job-state)
+### Vellum packages
+
+```sh
+make package-lint
+make package
+make package-test
+```
+
+The [packaging service](compose.package.yaml) runs amd64
+[vbuild](https://github.com/Eeems/vbuild) to build a signed ARM64 APK
+under `dist/`. It starts sibling containers through the Docker socket,
+so only run these targets from a trusted checkout. The signing key stays
+outside the checkout under `~/.local/share/remarkable-fb2/package/`.
+`make package-test` prepares the firmware base and tests package changes
+in a disposable Paper Pro simulator, not the saved disk.
+
+**Back up originals before `vellum purge`.** Ordinary removal preserves
+the importer's private library. Purge deletes it, including original
+FB2 files, queued jobs and receipts. See [Vellum](docs/vellum.md) for
+the lifecycle checks and remaining release requirements.
+
+The [packaged service](docs/simulator.md#inbox-and-job-state)
 imports closed inbox submissions without a web session. It waits for
 Xochitl to load the [Vellum extensions](docs/vellum.md); installing their
 files alone doesn't activate XOVI.

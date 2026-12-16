@@ -24,6 +24,14 @@ saved library. `scripts/simulator.sh run` uses a saved disk under
 Use `scripts/simulator.sh list` to see saved instances. Pass `rm1` or `rm2`
 after `run` to select another model. Paper Pro Move does not boot here.
 
+For the [signed Vellum lifecycle test](vellum.md#reproduce), run
+`make package-test` from a trusted checkout. It calls
+`scripts/simulator.sh prepare` to build QEMU and the Paper Pro firmware
+base without creating or updating a saved machine. The test boots a
+headless guest with a fresh home, the bundled FB2 fixture and signed
+packages. It doesn't scan your `device-files/` directory or expose a
+localhost server. The disposable disk is discarded on exit.
+
 ## My files
 
 Put books in [device-files/](../device-files/), using subdirectories for
@@ -138,7 +146,7 @@ Repeat `make dist` after changing Rust. It runs `make device` and copies
 the ARM64 musl releases to `dist/fb2d` and `dist/fb2-convert`.
 `native-assets` downloads XOVI v19-23052026, Librarian v0.4.0 and ARM64
 jq 1.8.1 into `target/` and checks their SHA-256 hashes.
-To test installation from the stable package index instead, see the
+To test the signed local APK with dependencies from the stable index, see the
 [disposable Vellum check](vellum.md#reproduce).
 
 The [launcher](../scripts/sim-native.py) reads `dist/` without rebuilding,
@@ -235,6 +243,12 @@ It contains `originalName`, `originalFormat`, `targetFormat`, `source`,
 FB2 imports also keep the exact original as `<uuid>.fb2` and a symlink
 `<uuid>.epub` to `../../remarkable/xochitl/<uuid>.epub`. Native pass-through
 books need only the receipt. Never write through the link.
+
+**Back up private originals before purge.** `vellum del remarkable-fb2`
+keeps the private directory. [Explicit purge](vellum.md#removal-and-purge)
+removes all of it, including originals, queued submissions and receipts,
+without deleting native books or annotations. Reinstalling after purge
+cannot recover the receipts used to recognize duplicates.
 
 The installed unit uses `--wait-for-registrar`. Before recording intent,
 `fb2d` runs the registrar's read-only `--ready` probe. It checks the broker

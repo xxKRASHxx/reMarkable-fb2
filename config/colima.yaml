@@ -1,0 +1,11 @@
+# Seed for the remarkable-fb2 profile. Colima updates its own copy.
+cpu: 4
+memory: 6
+disk: 60
+runtime: docker
+arch: aarch64
+vmType: vz
+mountType: virtiofs
+rosetta: true
+autoActivate: false
+sshConfig: false

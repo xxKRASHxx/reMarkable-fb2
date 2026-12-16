@@ -102,7 +102,8 @@ def stage(work, populate):
 def boot(serial, work, process, mode):
     from eink_emulator.qmp import QMPClient
 
-    deadline = time.monotonic() + 240
+    # The package test runs all install, upgrade and removal hooks before HTTP.
+    deadline = time.monotonic() + (600 if mode == "vellum" else 240)
     while not (work / "serial").exists():
         if process.poll() is not None or time.monotonic() > deadline:
             raise RuntimeError("QEMU did not open the console")
@@ -141,7 +142,7 @@ def boot(serial, work, process, mode):
             print(chunk.decode(errors="replace"), end="", flush=True)
         if not sent and re.search(rb"root@[\w.-]+:~# ", output):
             if mode == "vellum":
-                print("Guest booted, testing offline Vellum import", flush=True)
+                print("Guest booted, testing signed Vellum packages offline", flush=True)
                 serial.sendall(b"exec bash /home/root/vellum-test/vellum-guest.sh\r")
             else:
                 print("Guest booted, starting web interface", flush=True)
