@@ -9,7 +9,8 @@ pkgdesc="Show FB2 books in the native reMarkable library"
 url="https://github.com/xxKRASHxx/reMarkable-fb2"
 arch="aarch64"
 license="LicenseRef-Unknown"
-depends="mount-utils !rm1 !rm2 !rmppure"
+# Only the Paper Pro virtual package on the tested four-part firmware build.
+depends="mount-utils rmpp remarkable-os>=3.27.1.0 remarkable-os<3.27.1.1"
 options="!check !fhs"
 source="
 	fb2d

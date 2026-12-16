@@ -137,6 +137,9 @@ Repeat `make dist` after changing Rust. It runs `make device` and copies
 the ARM64 musl releases to `dist/fb2d` and `dist/fb2-convert`.
 `native-assets` downloads XOVI v19-23052026, Librarian v0.4.0 and ARM64
 jq 1.8.1 into `target/` and checks their SHA-256 hashes.
+To test installation from the stable package index instead, see the
+[disposable Vellum check](vellum.md#reproduce).
+
 The [launcher](../scripts/sim-native.py) reads `dist/` without rebuilding,
 checks the assets and builds a temporary disk from the firmware base.
 It taps empty space during startup to avoid an idle freeze.

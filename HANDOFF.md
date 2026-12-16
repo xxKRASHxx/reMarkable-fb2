@@ -93,6 +93,10 @@ This tests Xochitl, not physical USB networking.
 
 ## Verification and limitations
 
+- [Vellum dependency check](docs/vellum.md): `python3 -B scripts/smoke-vellum.py`
+  installed the stable packages including Librarian 0.4.0-r0 on a fresh
+  Paper Pro 3.27.1.0. The EPUB receipt and Xochitl listing agreed on the UUID
+  in `Vellum/Harbour`. This used the simulator registrar, not our own APK.
 - All 33 Rust tests passed, and both ARM64 musl binaries built. Coverage
   includes Cyrillic UTF-8 and Windows-1251, chapter targets, notes, covers,
   1,024 illustrations, malformed files, duplicate sources, drive removal,
