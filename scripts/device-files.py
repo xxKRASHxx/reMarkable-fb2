@@ -1,9 +1,11 @@
 """Stage My files on a stopped simulator or a disposable Paper Pro."""
 
 import argparse
+from datetime import datetime
 import errno
 import filecmp
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,18 +13,30 @@ import re
 import runpy
 import shlex
 import shutil
+import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
+from xml.etree import ElementTree
+import zipfile
+import zlib
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "device-files"
 SCRIPTS = Path(__file__).resolve().parent
-FORMATS = {".pdf", ".epub", ".fb2"}
+FORMATS = {".pdf", ".epub"}
 LIBRARY = Path("/root/.local/share/remarkable/xochitl")
+PRIVATE = Path("/root/.local/share/remarkable-fb2")
+NATIVE = Path("/root/native")
+ASSETS = {
+    "xovi-aarch64.tar.gz": "32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27",
+    "librarian-aarch64.so": "40c07675f03dd0c83825c46d311be0c54c71bd3e61bca51657e992033f1a0237",
+    "jq-linux-arm64": "6bc62f25981328edd3cfcfe6fe51b073f2d7e7710d7ef7fcdac28d4e384fc3d4",
+}
 QEMU_IMG = Path("qemu/build/qemu-img")
 
 
@@ -30,7 +44,242 @@ def identifier(relative, digest=""):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, "device-files/" + relative.as_posix() + digest))
 
 
-def populate(source, home):
+# Only this bundled fixture is eligible, never an arbitrary local FB2 or a
+# same-named file with different bytes. This is the old populate() identity.
+DEMO = Path("SampleFB2.fb2")
+DEMO_SHA = "1c8aea240cac775ae71e61ccf6c579730ef73b7898890793fef0d83e0dbb6f39"
+LEGACY_ID = identifier(DEMO, ":" + DEMO_SHA)
+
+
+def metadata(data):
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("ambiguous metadata")
+        return fields
+
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def active_seed(data):
+    try:
+        doc = metadata(data)
+        return (doc["type"] == "DocumentType" and doc["parent"] != "trash"
+                and doc.get("deleted", False) is False)
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def intact_demo_epub(data, raw):
+    """The receipt hashes the FB2, not the nondeterministic ZIP output."""
+    def text(node):
+        return " ".join(" ".join(node.itertext()).split())
+
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        names = book.namelist()
+        if (not names or len(names) > 128 or len(set(names)) != len(names)
+                or sum(item.file_size for item in book.infolist()) > 4 * 1024 * 1024
+                or names[0] != "mimetype" or book.getinfo("mimetype").compress_type != 0
+                or book.read("mimetype") != b"application/epub+zip" or book.testzip()):
+            return False
+        container = ElementTree.fromstring(book.read("META-INF/container.xml"))
+        opf = container.find(".//{*}rootfile").attrib["full-path"]
+        package = ElementTree.fromstring(book.read(opf))
+        manifest = {item.attrib["id"]: item.attrib["href"]
+                    for item in package.findall("{*}manifest/{*}item")}
+        spine = [manifest[item.attrib["idref"]] for item in package.findall("{*}spine/{*}itemref")]
+        chapters = ElementTree.fromstring(raw).findall("{*}body/{*}section")
+        if (package.findtext("{*}metadata/{*}title") != "The Tide Post"
+                or not len(set(spine)) == len(spine) == len(chapters) == 5):
+            return False
+        for chapter, href in zip(chapters, spine):
+            page = ElementTree.fromstring(book.read(str(Path(opf).parent / href)))
+            if text(page.find("{*}body")) != text(chapter):
+                return False
+        return True
+
+
+def verified_legacy_demo(inspect):
+    """Return pristine legacy metadata only on complete, unambiguous evidence."""
+    archive = PRIVATE / "library"
+
+    def names(folder):
+        listing = inspect(f"ls -p {folder}").decode().strip().splitlines()
+        result = {line.split("/")[5] for line in listing}
+        if not {".", ".."} <= result:
+            raise ValueError("unavailable directory")
+        return result
+
+    def read(path, kind=b"regular"):
+        info = inspect(f"stat {path}")
+        size = re.search(rb"\bSize:\s+(\d+)", info)
+        if (b"Type: " + kind + b" " not in info or not re.search(rb"\bLinks:\s+1\s", info)
+                or not size or not 0 < int(size[1]) <= 2 * 1024 * 1024):
+            raise ValueError(f"unexpected file: {path}")
+        data = inspect(f"cat {path}")
+        if len(data) != int(size[1]):
+            raise ValueError("incomplete read")
+        return data
+
+    try:
+        # No ink directory, page data, caches, tombstone or other sidecars.
+        native = names(LIBRARY)
+        if {n for n in native if n.startswith(LEGACY_ID)} != {
+                f"{LEGACY_ID}.{suffix}" for suffix in ("fb2", "metadata", "content")}:
+            return None
+        raw = read(LIBRARY / f"{LEGACY_ID}.fb2")
+        meta = metadata(read(LIBRARY / f"{LEGACY_ID}.metadata"))
+        stamp = meta["lastModified"]
+        if (hashlib.sha256(raw).hexdigest() != DEMO_SHA or not re.fullmatch(r"[0-9]{13}", stamp)
+                or meta != {"visibleName": DEMO.name, "parent": "", "type": "DocumentType",
+                            "lastModified": stamp, "version": 1, "deleted": False, "pinned": False}
+                or meta["deleted"] is not False or meta["pinned"] is not False
+                or type(meta["version"]) is not int
+                or metadata(read(LIBRARY / f"{LEGACY_ID}.content")) != {"fileType": "fb2"}):
+            return None
+
+        receipts = []
+        for name in names(archive):
+            if name.endswith(".metadata"):
+                uid = name.removesuffix(".metadata")
+                if str(uuid.UUID(uid)) != uid:
+                    return None
+                receipt = metadata(read(archive / name))
+                if receipt["sha256"] == DEMO_SHA:
+                    receipts.append((uid, receipt))
+        if len(receipts) != 1:
+            return None
+        uid, receipt = receipts[0]
+        if (uid == LEGACY_ID or f"{uid}.tombstone" in native
+                or receipt != {"originalName": DEMO.name, "originalFormat": "fb2",
+                               "targetFormat": "epub", "source": "demo", "sha256": DEMO_SHA,
+                               "importedAt": receipt["importedAt"]}
+                or DEMO_SHA in names(PRIVATE / "jobs")
+                or read(archive / f"{uid}.fb2") != raw
+                or read(archive / f"{uid}.epub", b"symlink") !=
+                f"../../remarkable/xochitl/{uid}.epub".encode()):
+            return None
+        datetime.strptime(receipt["importedAt"], "%Y-%m-%dT%H:%M:%SZ")
+        doc = metadata(read(LIBRARY / f"{uid}.metadata"))
+        content = metadata(read(LIBRARY / f"{uid}.content"))
+        if (doc["type"] == "DocumentType" and doc["parent"] == "" and doc["visibleName"] == "The Tide Post"
+                and doc.get("deleted", False) is False and content["fileType"] == "epub"
+                and intact_demo_epub(read(LIBRARY / f"{uid}.epub"), raw)):
+            return meta
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OSError, RuntimeError,
+            subprocess.CalledProcessError, ElementTree.ParseError, zipfile.BadZipFile, zlib.error):
+        # Missing evidence is not permission to change any library entry.
+        pass
+    return None
+
+
+def backup_for_retirement(disk):
+    # A first-install backup can predate the import and subsequent annotations.
+    backup = disk.with_name(f"disk.before-fb2-retirement-{time.time_ns()}.qcow2")
+    os.link(disk, backup)
+    print(f"Backed up stopped disk: {backup}")
+
+
+def native_available(required=False, reference_only=False):
+    files = [SCRIPTS.parent / "target" / name for name in ASSETS]
+    if not reference_only:
+        files.extend(SCRIPTS.parent / "dist" / name for name in ("fb2d", "fb2-convert"))
+    missing = [p.name for p in files if not p.is_file()]
+    if missing:
+        message = f"Native FB2 unavailable (missing {', '.join(missing)}); see docs/simulator.md"
+        if required:
+            raise FileNotFoundError(message)
+        print(f"{message}. Using stock PDF/EPUB only.", file=sys.stderr)
+        return False
+    return True
+
+
+def check_assets():
+    target = SCRIPTS.parent / "target"
+    for name, expected in ASSETS.items():
+        if hashlib.sha256((target / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"Wrong SHA-256 for {name}")
+    return target
+
+
+def stage_native(home, *, reference_only=False):
+    """Keep this pinned plugin set isolated from any existing guest XOVI tree."""
+    native_available(required=True, reference_only=reference_only)
+    target = check_assets()
+    native = home / NATIVE.relative_to("/")
+    extensions = native / "extensions.d"
+    extensions.mkdir(parents=True)
+    (native / "exthome").mkdir()
+    with tarfile.open(target / "xovi-aarch64.tar.gz") as archive:
+        for member, dest in [
+            ("xovi/xovi.so", native / "xovi.so"),
+            ("xovi/inactive-extensions/xovi-message-broker.so", extensions / "xovi-message-broker.so"),
+        ]:
+            with archive.extractfile(member) as src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+    shutil.copyfile(target / "librarian-aarch64.so", extensions / "librarian-aarch64.so")
+    shutil.copyfile(target / "jq-linux-arm64", native / "jq")
+    for name in ("native-guest.sh", "native-register.sh", "native-folder.jq"):
+        shutil.copyfile(SCRIPTS / name, native / name)
+    (native / ".simulator").touch()
+    if reference_only:
+        (native / ".reference-only").touch()
+        shutil.copyfile(SOURCE / "SampleEPUB.epub", native / "SampleEPUB.epub")
+    else:
+        for name in ("fb2d", "fb2-convert"):
+            shutil.copyfile(SCRIPTS.parent / "dist" / name, native / name)
+        (native / ".fb2-enabled").touch()
+        private = home / PRIVATE.relative_to("/")
+        for folder in (private, private / "staging", private / "inbox"):
+            folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    for file in native.iterdir():
+        if file.is_file() and (file.suffix == ".sh" or file.name in ("jq", "fb2d", "fb2-convert")):
+            file.chmod(0o755)
+    return native
+
+
+def stage_seed(home, path, relative, seeded, source="local"):
+    """Build a closed submission. The guest publishes it by rename after boot."""
+    if any("\\" in part or any(ord(c) < 32 or ord(c) == 127 for c in part)
+           for part in relative.parts):
+        raise ValueError(f"Invalid sample path: {relative!r}")
+    destination = "/".join(relative.parts[:-1])
+    if re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", destination):
+        raise ValueError(f"Ambiguous UUID-shaped folder name: {destination}")
+    staging = home / PRIVATE.relative_to("/") / "staging"
+    digest = hashlib.sha256()
+    with tempfile.TemporaryDirectory(dir=staging) as tmp:
+        directory = Path(tmp)
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+            info = os.fstat(src.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or not 0 < info.st_size <= 64 * 1024 * 1024):
+                raise ValueError(f"Invalid sample file: {relative}")
+            with (directory / "payload").open("xb") as out:
+                remaining = info.st_size
+                while remaining:
+                    block = src.read(min(remaining, 1024 * 1024))
+                    if not block:
+                        raise ValueError(f"Truncated sample: {relative}")
+                    digest.update(block)
+                    out.write(block)
+                    remaining -= len(block)
+                if src.read(1) or os.fstat(src.fileno()).st_mtime_ns != info.st_mtime_ns:
+                    raise ValueError(f"Sample changed while copying: {relative}")
+        key = digest.hexdigest()
+        if key in seeded:
+            return key
+        metadata = {"originalName": relative.name, "source": source, "destination": destination}
+        (directory / "metadata.json").write_text(json.dumps(metadata))
+        for file in directory.iterdir():
+            file.chmod(0o600)
+        directory.rename(staging / f"seed-{key}")
+        seeded.add(key)
+        print(f"Queued for native import: {relative}")
+        return key
+
+
+def populate(source, home, *, koreader=False, seeded=None):
     library = home / LIBRARY.relative_to("/")
     library.mkdir(parents=True)
     entries = {}
@@ -41,8 +290,17 @@ def populate(source, home):
             continue
         folder = path.is_dir()
         suffix = path.suffix.lower()
-        if not folder and (suffix not in FORMATS or not path.is_file()):
-            continue
+        if not folder:
+            if not path.is_file():
+                continue
+            if seeded is not None and suffix in FORMATS | {".fb2", ".rmdoc"}:
+                origin = "demo" if relative.as_posix() in {
+                    "SampleFB2.fb2", "SamplePDF.pdf", "SampleEPUB.epub"
+                } else "local"
+                stage_seed(home, path, relative, seeded, origin)
+                continue
+            if suffix not in FORMATS and not (koreader and suffix == ".fb2"):
+                continue
 
         # A replacement gets a fresh reader cache; an unchanged book keeps its notes.
         digest = ""
@@ -134,10 +392,9 @@ def sparse_copy(src, dst, start, offset, length):
                 writer.write(chunk)
 
 
-def update_home(work, image, debugfs, binary):
+def update_home(work, image, debugfs, native, *, backup=None):
     """Only manage IDs imported by this script. Never rebuild an existing library."""
     staged = work / "staged"
-    entries = populate(SOURCE, staged)
     library = staged / LIBRARY.relative_to("/")
     commands = []
     verify = {}
@@ -165,13 +422,77 @@ def update_home(work, image, debugfs, binary):
                          f"set_inode_field {target} gid 0"])
         verify[target] = host
 
-    for folder in [*reversed(LIBRARY.parents), LIBRARY]:
-        if folder != Path("/") and not exists(folder):
-            commands.append(f"mkdir {folder}")
-
     manifest = "/.device-files.json"
-    previous = json.loads(inspect(f"cat {manifest}")) if exists(manifest) else {}
+    previous = metadata(inspect(f"cat {manifest}")) if exists(manifest) else {}
+    seed_manifest = "/.fb2-seeds.json"
+    seeded = None
+    if native:
+        if exists(NATIVE) and not exists(NATIVE / ".simulator"):
+            raise ValueError(f"Refusing to overwrite unmanaged {NATIVE}")
+        stage_native(staged)
+        seeds = json.loads(inspect(f"cat {seed_manifest}")) if exists(seed_manifest) else []
+        if not isinstance(seeds, list) or any(not re.fullmatch("[a-f0-9]{64}", k) for k in seeds):
+            raise ValueError("Invalid simulator seed history")
+        seeded = set(seeds)
+    elif exists(NATIVE / ".fb2-enabled"):
+        raise ValueError("Native simulator already installed; restore missing assets before updating")
+
+    entries = populate(SOURCE, staged, seeded=seeded)
+    if native:
+        # Don't resurrect a removed sample on the first private inbox upgrade.
+        pending = seeded - set(seeds)
+        for key, old_path in previous.items():
+            path = Path(old_path)
+            if path.suffix.lower() not in FORMATS | {".fb2"}:
+                continue
+            for digest in pending.copy():
+                if identifier(path, ":" + digest) != key:
+                    continue
+                meta = LIBRARY / f"{key}.metadata"
+                if (not exists(meta) or exists(LIBRARY / f"{key}.tombstone")
+                        or not active_seed(inspect(f"cat {meta}"))):
+                    shutil.rmtree(staged / PRIVATE.relative_to("/") / "staging" / f"seed-{digest}")
+                    pending.remove(digest)
+        if sorted(seeded) != seeds:
+            index = work / "seeds.json"
+            index.write_text(json.dumps(sorted(seeded)))
+            write(seed_manifest, index, "0100600")
+
+    # Only fixed installer paths, UUIDs and seed hashes reach debugfs, not
+    # filenames supplied by producers. It operates on the scratch image only.
+    for host in sorted(staged.rglob("*")):
+        target = Path("/") / host.relative_to(staged)
+        if LIBRARY in target.parents:
+            continue
+        if host.is_dir():
+            if exists(target):
+                if b"Type: directory" not in inspect(f"stat {target}"):
+                    raise ValueError(f"Not a directory: {target}")
+                if target.name.startswith("seed-"):
+                    raise ValueError(f"Unresolved staged submission: {target}")
+            else:
+                commands.extend([f"mkdir {target}", f"set_inode_field {target} mode 040700"])
+        elif not exists(target) or not matches(target, host):
+            mode = "0100700" if host.stat().st_mode & 0o100 else "0100600"
+            write(target, host, mode)
+
     for key in previous.keys() - entries.keys():
+        # Registration happens at boot. Preserve the old manifest until a
+        # later stopped refresh can verify the replacement and make a backup.
+        if (native and backup is not None and key == LEGACY_ID and previous[key] == DEMO.name
+                and DEMO_SHA in seeds):
+            pristine = verified_legacy_demo(inspect)
+            if pristine is not None:
+                backup()
+                pristine["parent"] = "trash"
+                archived = work / f"{key}.metadata"
+                archived.write_text(json.dumps(pristine))
+                write(LIBRARY / archived.name, archived)
+                print("Moved pristine legacy SampleFB2 Notebook to Trash on the scratch image")
+                continue
+        if native or Path(previous[key]).suffix.lower() == ".fb2":
+            entries[key] = previous[key]
+            continue
         # Keep annotations and old versions recoverable in the tablet's Trash.
         meta = LIBRARY / f"{uuid.UUID(key)}.metadata"
         if exists(meta):
@@ -186,6 +507,8 @@ def update_home(work, image, debugfs, binary):
 
     for host in library.iterdir():
         target = LIBRARY / host.name
+        if native and (host.stem in previous or exists(LIBRARY / f"{host.stem}.tombstone")):
+            continue
         if exists(target):
             if host.suffix in (".metadata", ".content"):
                 current = json.loads(inspect(f"cat {target}"))
@@ -209,9 +532,6 @@ def update_home(work, image, debugfs, binary):
     shutil.copyfile(SCRIPTS / "web-guest.sh", guest)
     if not exists("/.sim-web.sh") or not matches("/.sim-web.sh", guest):
         write("/.sim-web.sh", guest, "0100700")
-    if binary:
-        shutil.copyfile(binary, work / "fb2d")
-        write("/fb2d", work / "fb2d", "0100755")
     if not commands:
         return False
     subprocess.run([debugfs, "-w", "-f", "-", image], cwd=work, check=True,
@@ -255,7 +575,7 @@ def check_home_copy(image, fsck, debugfs):
     print("Separated legacy fb2d and crash dump blocks on the verified copy")
 
 
-def sync(name, binary):
+def sync(name, native):
     # Use the same e2fsprogs discovery as the pinned emulator, including Homebrew.
     sys.path.insert(0, str(Path.cwd()))
     from eink_emulator.images.common import find_tool
@@ -282,7 +602,7 @@ def sync(name, binary):
             stream.truncate(length)
         sparse_copy(raw, home, offset, 0, length)
         check_home_copy(home, fsck, debugfs)
-        if not update_home(work, home, debugfs, binary):
+        if not update_home(work, home, debugfs, native, backup=lambda: backup_for_retirement(disk)):
             print(f"{name}: My files is up to date")
             return
         subprocess.run([fsck, "-fn", home], check=True)
@@ -341,7 +661,11 @@ def launch_web(work, command, **options):
 
 
 def launch(work, mke2fs):
-    populate(SOURCE, work / "home")
+    home = work / "home"
+    native = native_available()
+    if native:
+        (stage_native(home) / ".disposable").touch()
+    populate(SOURCE, home, seeded=set() if native else None)
     command = temporary_command(work, mke2fs)
     print(f"Temporary Paper Pro, QMP: {work / 'qmp.sock'}")
     launch_web(work, command)
@@ -352,13 +676,18 @@ if __name__ == "__main__":
         sys.exit(f"Missing sample directory: {SOURCE}")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("machine", nargs="?", choices=["paperpro", "remarkable1", "remarkable2"])
-    parser.add_argument("--fb2d", type=Path)
+    parser.add_argument("--require-native", action="store_true")
+    parser.add_argument("--check-assets", action="store_true")
     parser.add_argument("--temporary", metavar="MKE2FS")
     args = parser.parse_args()
-    if args.temporary:
+    if args.check_assets:
+        check_assets()
+    elif args.temporary:
         with tempfile.TemporaryDirectory(prefix="device-files-", dir=Path.cwd().parent) as tmp:
             launch(Path(tmp), args.temporary)
     elif args.machine:
-        sync(args.machine, args.fb2d)
+        if args.require_native and args.machine != "paperpro":
+            parser.error("Native import requires Paper Pro")
+        sync(args.machine, args.machine == "paperpro" and native_available(args.require_native))
     else:
         parser.error("Specify a saved machine or --temporary")

@@ -7,7 +7,7 @@ use tempfile::NamedTempFile;
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    ensure!(args.len() == 2, "usage: converter INPUT.fb2 OUTPUT.epub");
+    ensure!(args.len() == 2, "usage: fb2-convert INPUT.fb2 OUTPUT.epub");
     convert(Path::new(&args[0]), Path::new(&args[1]))
 }
 

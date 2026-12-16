@@ -11,7 +11,7 @@ use zip::{CompressionMethod, ZipArchive};
 
 const SAMPLE: &[u8] = include_bytes!("../../../device-files/SampleFB2.fb2");
 const REFERENCE: &[u8] = include_bytes!("../../../device-files/SampleEPUB.epub");
-const BIN: &str = env!("CARGO_BIN_EXE_converter");
+const BIN: &str = env!("CARGO_BIN_EXE_fb2-convert");
 
 struct Epub(HashMap<String, Vec<u8>>);
 

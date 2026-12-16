@@ -13,15 +13,15 @@ depends="mount-utils !rm1 !rm2 !rmppure"
 options="!check !fhs"
 source="
 	fb2d
-	fb2-converter
+	fb2-convert
 	fb2d.service
 "
 
 package() {
 	install -Dm755 "$srcdir"/fb2d \
 		"$pkgdir"/home/root/.vellum/bin/fb2d
-	install -Dm755 "$srcdir"/fb2-converter \
-		"$pkgdir"/home/root/.vellum/bin/fb2-converter
+	install -Dm755 "$srcdir"/fb2-convert \
+		"$pkgdir"/home/root/.vellum/bin/fb2-convert
 	install -Dm644 "$srcdir"/fb2d.service \
 		"$pkgdir"/home/root/.vellum/share/remarkable-fb2/fb2d.service
 }

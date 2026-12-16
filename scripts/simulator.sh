@@ -22,6 +22,9 @@ export PYTHONUNBUFFERED=1
 usage() {
 	printf '%s\n' "Usage: scripts/simulator.sh [setup|run|list] [rm1|rm2|ferrari|chiappa]" \
 		"       scripts/simulator.sh files" \
+		"       scripts/simulator.sh native-assets" \
+		"  native-assets  Download pinned simulator extensions and jq with gh." \
+		"            Paper Pro uses native import with these assets and make dist." \
 		"  setup     Prepare the instance and copy device-files/ into My files. Default." \
 		"  run       Run setup, then open the saved instance with the USB web interface." \
 		"  files     Open a temporary Paper Pro with samples and the USB web interface." \
@@ -213,6 +216,16 @@ setup() {
 action=${1:-setup}
 target=${2:-ferrari}
 case "$action" in
+native-assets)
+	[ "$#" -eq 1 ] || { usage >&2; exit 1; }
+	export_host_path
+	cd "$root"
+	mkdir -p target
+	gh release download v19-23052026 -R asivery/rm-xovi-extensions -p xovi-aarch64.tar.gz -D target --skip-existing
+	gh release download v0.4.0 -R rmitchellscott/rm-librarian -p librarian-aarch64.so -D target --skip-existing
+	gh release download jq-1.8.1 -R jqlang/jq -p jq-linux-arm64 -D target --skip-existing
+	python3 "$root/scripts/device-files.py" --check-assets
+	;;
 setup)
 	select_target "$target"
 	setup

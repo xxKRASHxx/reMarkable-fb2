@@ -45,7 +45,7 @@ def stage(work, name):
         '</description><body><section><title><p>Mountain Test</p></title>'
         '<p>Book two. Snow on the summit.</p></section></body></FictionBook>'
     )
-    entries = STAGE["populate"](samples, home)
+    entries = STAGE["populate"](samples, home, koreader=True)
     books = [key for key, path in entries.items() if path.endswith(".fb2")]
     print("FB2 UUIDs:", *books)
     arch = "aarch64" if name == "paperpro" else "arm32"

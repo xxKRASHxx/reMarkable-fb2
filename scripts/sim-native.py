@@ -1,26 +1,16 @@
 """Boot a disposable Paper Pro for native EPUB import with local web access."""
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import runpy
 import shutil
-import subprocess
 import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGE = runpy.run_path(str(ROOT / "scripts/device-files.py"))
-TARGET = ROOT / "target"
-
-
-def asset(name, digest):
-    path = TARGET / name
-    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-        raise ValueError(f"Wrong SHA-256 for {path}")
-    return path
 
 
 def stage(work, args):
@@ -37,32 +27,13 @@ def stage(work, args):
         STAGE["populate"](samples, home)
         return
 
-    xovi = asset("xovi-aarch64.tar.gz",
-                 "32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27")
-    librarian = asset("librarian-aarch64.so",
-                      "40c07675f03dd0c83825c46d311be0c54c71bd3e61bca51657e992033f1a0237")
-    subprocess.run(["tar", "-xzf", xovi, "-C", user], check=True)
-    base = user / "xovi"
-    extensions = base / "extensions.d"
-    (extensions / "qt-resource-rebuilder.so").unlink()
-    (base / "inactive-extensions/xovi-message-broker.so").rename(extensions / "xovi-message-broker.so")
-    shutil.copyfile(librarian, extensions / librarian.name)
-
-    test = user / "native"
-    test.mkdir()
-    (test / ".disposable").touch()
-    shutil.copyfile(reference, test / reference.name)
-    for name in ("native-guest.sh", "native-register.sh"):
-        shutil.copyfile(ROOT / "scripts" / name, test / name)
-        (test / name).chmod(0o755)
+    native = STAGE["stage_native"](home, reference_only=args.reference_only)
+    (native / ".disposable").touch()
     if not args.reference_only:
-        for name in ("fb2d", "fb2-converter"):
-            shutil.copyfile(ROOT / "dist" / name, test / name)
-            (test / name).chmod(0o755)
-        inbox = user / ".local/share/remarkable-fb2/inbox"
-        inbox.mkdir(mode=0o700, parents=True)
-        inbox.parent.chmod(0o700)
-        shutil.copyfile(ROOT / "device-files/SampleFB2.fb2", inbox / ".sample.part")
+        seeded = set()
+        for path in (reference, ROOT / "device-files/SampleFB2.fb2"):
+            digest = STAGE["stage_seed"](home, path, Path(path.name), seeded, "demo")
+            (native / f"demo{path.suffix}.sha256").write_text(digest + "\n")
 
 
 def main():

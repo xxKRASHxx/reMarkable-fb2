@@ -10,10 +10,12 @@ path = "main.rs"
 
 [dependencies]
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 libc = "0.2"
 roxmltree = "0.21"
 rustix = { version = "1", features = ["fs", "event"] }
-zip = { version = "6", default-features = false, features = ["deflate"] }
-
-[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
 tempfile = "3"
+zip = { version = "6", default-features = false, features = ["deflate"] }

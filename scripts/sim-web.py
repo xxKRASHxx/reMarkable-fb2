@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import http.server
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -21,11 +22,74 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+FOLDER_ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 GET_PATH = re.compile(
     r"/(?:index\.html|favicon-32x32\.png|assets/(?:index\.(?:js|css)|rm_logo\.svg)"
-    r"|reMarkable(?:Sans|Serif)\.woff2|documents/(?:[a-f0-9-]{36})?"
-    r"|download/[a-f0-9-]{36}/(?:pdf|rmdoc))?"
+    rf"|reMarkable(?:Sans|Serif)\.woff2|documents/(?:{FOLDER_ID})?"
+    rf"|download/{FOLDER_ID}/(?:pdf|rmdoc))?"
 )
+STOCK_JS = "93b539f7163759a555263636376c045d2823372dd632cc4ff7f725723736a49b"
+IMPORT_HOOK = b"T.useMemo(()=>({exportFile:f,importFiles:p}),[f,p])"
+MAX_UPLOAD = 15 * 1024 * 1024
+
+
+def web_overlay(relay):
+    """Pin the actual served asset. The firmware and daemon gates are in web-guest.sh."""
+    status, headers, data = relay.exchange(
+        b"GET /assets/index.js HTTP/1.1\r\nHost: 10.11.99.1\r\nConnection: close\r\n\r\n"
+    )
+    if (status != 200 or headers.get("Content-Encoding")
+            or hashlib.sha256(data).hexdigest() != STOCK_JS or data.count(IMPORT_HOOK) != 1):
+        print("Unrecognized stock web asset; FB2 uploads disabled.", flush=True)
+        return None
+    try:
+        hook = (ROOT / "scripts/web-import.js").read_bytes()
+    except OSError as exc:
+        print(f"Cannot read FB2 overlay; keeping stock page: {exc}", flush=True)
+        return None
+    # G3's original picker callback p still handles every native format.
+    return status, headers, data.replace(IMPORT_HOOK, b"(" + hook + b")(T,Nn,p,f)")
+
+
+def upload_part(body, boundary):
+    """Accept exactly the single file part emitted by the stock FormData uploader.
+
+    Reject ambiguous envelopes *before* deciding which parser should receive them.
+    The original multipart bytes, including native filenames, go to Xochitl unchanged.
+    """
+    marker = b"--" + boundary
+    end = b"\r\n" + marker + b"--"
+    if body.endswith(b"\r\n"):
+        body = body[:-2]
+    if not body.startswith(marker + b"\r\n") or not body.endswith(end):
+        raise ValueError("Invalid multipart framing")
+    part = body[len(marker) + 2:-len(end)]
+    split = part.find(b"\r\n\r\n", 0, 4096)
+    if split < 0 or b"\n" + marker in part or len(part) == split + 4:
+        raise ValueError("Expected a single nonempty part")
+    header = re.fullmatch(
+        rb'Content-Disposition: form-data; name="file"; filename="([^"\r\n]{1,255})"'
+        rb'(?:\r\nContent-Type: ([\w.+-]+/[\w.+-]+))?', part[:split], re.I)
+    if not header:
+        raise ValueError("Invalid file headers")
+    name = header[1].decode("utf-8")
+    if (not name.isprintable() or name != name.strip()
+            or re.search(r'[/\\:]|%(?:00|0a|0d|22|2f|5c)', name, re.I)):
+        raise ValueError("Invalid filename")
+    stem, _, suffix = name.rpartition(".")
+    suffix = suffix.lower()
+    if not stem.strip(". ") or suffix not in ("fb2", "epub", "pdf", "rmdoc"):
+        raise ValueError("Unsupported format")
+    mime = (header[2] or b"").lower()
+    if suffix == "fb2":
+        if mime not in (b"", b"application/octet-stream", b"text/plain", b"text/xml",
+                        b"application/xml", b"application/fb2", b"application/x-fb2",
+                        b"application/fb2+xml", b"application/x-fb2+xml", b"application/x-fictionbook",
+                        b"application/fictionbook+xml", b"application/x-fictionbook+xml"):
+            raise ValueError("Unexpected FB2 media type")
+    elif b"fb2" in mime or b"fictionbook" in mime:
+        raise ValueError("Conflicting file type")
+    return name, part[split + 4:]
 
 
 def stage(work, populate):
@@ -81,11 +145,12 @@ def boot(serial, work, process, mode):
             sent = True
         if b"WEB_FAILED" in output:
             break
-        if b"WEB_READY\n" in output:
+        ready = re.search(rb"WEB_READY( FB2)?\n", output)
+        if ready:
             serial.settimeout(45)
             if mode == "native":
                 print("Native import ready. See console.log for UUIDs.", flush=True)
-            return
+            return bool(ready[1])
     detail = output.split(b"exec bash /home/.sim-web.sh")[-1]
     raise RuntimeError(f"Guest startup failed: {detail[-500:].decode(errors='replace')}")
 
@@ -145,13 +210,14 @@ class Relay:
                     else:
                         self.serial.sendall(data)
 
-    def exchange(self, request):
+    def exchange(self, request, *, inbox=False):
         with self.lock:
             if self.failed:
                 raise OSError("Restart the demo to restore the serial link")
             self.failed = True  # Never replay a request after an uncertain reply.
             digest = hashlib.sha256(request).hexdigest()
-            self.serial.sendall(f"{len(request)} {digest}\n".encode())
+            tag = " FB2" if inbox else ""
+            self.serial.sendall(f"{len(request)} {digest}{tag}\n".encode())
             ack = self.stream.readline(128)
             if ack != b"SEND\n":
                 raise OSError(f"Guest did not accept the frame: {ack!r}")
@@ -161,12 +227,42 @@ class Relay:
             if not match or int(match[1]) > 128 * 1024 * 1024:
                 raise OSError(f"Invalid response frame: {line!r}")
             data = self.stream.read(int(match[1]))
-            if hashlib.sha256(data).hexdigest().encode() != match[2]:
+            if len(data) != int(match[1]) or hashlib.sha256(data).hexdigest().encode() != match[2]:
                 raise OSError("Serial response checksum mismatch")
             self.failed = False
         with http.client.HTTPResponse(ResponseBuffer(data)) as response:
             response.begin()
             return response.status, response.headers, response.read()
+
+    def submit(self, name, destination, payload):
+        metadata = {"originalName": name, "source": "web", "destination": destination}
+        request = json.dumps(metadata, ensure_ascii=True).encode() + b"\n" + payload
+        status, headers, data = self.exchange(request, inbox=True)
+        result = {202: "queued", 409: "uncertain", 422: "error", 503: "unavailable"}
+        if status == 201 or (status == 409 and data):
+            # The guest verifies the archived bytes, native EPUB and current path.
+            # Bind that result to this transfer before reporting it to the page.
+            uuid = headers.get("X-FB2-UUID", "")
+            try:
+                receipt = json.loads(data)
+            except ValueError as exc:
+                raise OSError("Invalid FB2 receipt") from exc
+            prefix = "My files/" if status == 201 else "Trash/"
+            if (not re.fullmatch(FOLDER_ID, uuid) or not isinstance(receipt, dict)
+                    or receipt.get("originalFormat") != "fb2" or receipt.get("targetFormat") != "epub"
+                    or not isinstance(receipt.get("location"), str)
+                    or not receipt["location"].startswith(prefix) or receipt["location"] == prefix
+                    or receipt.get("sha256") != hashlib.sha256(payload).hexdigest()):
+                raise OSError("Unconfirmed FB2 receipt")
+            response = {"status": "verified" if status == 201 else "trash",
+                        "uuid": uuid, "location": receipt["location"]}
+        elif status in result:
+            response = {"status": result[status]}
+            if status == 409:
+                status = 202
+        else:
+            raise OSError("Unexpected inbox response")
+        return status, {"Content-Type": "application/json"}, json.dumps(response).encode()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -180,33 +276,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path != "/upload":
             self.send_error(404)
             return
-        if self.headers.get("Origin") != self.server.origin:
+        if self.headers.get_all("Origin") != [self.server.origin]:
             self.send_error(403)
+            return
+        if ("Transfer-Encoding" in self.headers or any(
+                len(self.headers.get_all(field, [])) > 1
+                for field in ("Content-Type", "Content-Length", "X-FB2-Destination"))):
+            self.send_error(400)
             return
         content_type = self.headers.get("Content-Type", "")
         if not re.fullmatch(r"multipart/form-data; boundary=[a-zA-Z0-9._-]{1,100}", content_type):
             self.send_error(415)
             return
         length = self.headers.get("Content-Length", "")
-        if not re.fullmatch(r"[0-9]{1,8}", length) or not 0 < int(length) <= 15 * 1024 * 1024:
+        if not re.fullmatch(r"[0-9]{1,8}", length) or not 0 < int(length) <= MAX_UPLOAD:
             self.send_error(413)
             return
         self.forward(content_type, int(length))
 
     def forward(self, content_type=None, size=0):
-        if ("http://" + self.headers.get("Host", "") != self.server.origin
-                or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+        if (self.headers.get_all("Host") != [self.server.origin.removeprefix("http://")]
+                or "cross-site" in self.headers.get_all("Sec-Fetch-Site", [])):
             self.send_error(403)
             return
-        header = f"{self.command} {self.path} HTTP/1.1\r\nHost: 10.11.99.1\r\nConnection: close\r\n"
-        if content_type:
-            header += f"Content-Type: {content_type}\r\nContent-Length: {size}\r\n"
         body = self.rfile.read(size)
         if len(body) != size:
             self.send_error(400)
             return
         try:
-            status, headers, data = self.server.relay.exchange((header + "\r\n").encode() + body)
+            if self.path == "/assets/index.js" and self.server.overlay:
+                status, headers, data = self.server.overlay
+            else:
+                status, headers, data = self.route(content_type, body)
+        except ValueError:
+            self.send_error(400)
+            return
         except (OSError, http.client.HTTPException) as exc:
             self.log_error("%s", exc)
             self.send_error(502)
@@ -220,6 +324,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    def route(self, content_type, body):
+        header = f"{self.command} {self.path} HTTP/1.1\r\nHost: 10.11.99.1\r\nConnection: close\r\n"
+        if content_type:
+            name, payload = upload_part(body, content_type.split("=")[1].encode())
+            folder = self.headers.get("X-FB2-Destination")
+            if name.lower().endswith(".fb2"):
+                if not self.server.overlay:
+                    return 503, {"Content-Type": "application/json"}, b'{"status":"unavailable"}'
+                if folder == "root":
+                    folder = ""
+                elif not folder or not re.fullmatch(FOLDER_ID, folder):
+                    raise ValueError("Missing or invalid FB2 destination")
+                return self.server.relay.submit(name, folder, payload)
+            if folder is not None:
+                raise ValueError("Unexpected FB2 destination for a native upload")
+            header += f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\n"
+        return self.server.relay.exchange((header + "\r\n").encode() + body)
 
 
 def web_server(port):
@@ -249,13 +371,16 @@ def launch_web(work, command, *, mode="stock", port=None, headless=False):
         print(f"Starting simulator web interface: {server.origin}/", flush=True)
         with subprocess.Popen(command) as process:
             try:
-                boot(serial, work, process, mode)
+                fb2_ready = boot(serial, work, process, mode)
                 server.relay = Relay(serial)
                 status, _, _ = server.relay.exchange(
                     b"GET / HTTP/1.1\r\nHost: 10.11.99.1\r\nConnection: close\r\n\r\n"
                 )
                 if status != 200:
                     raise RuntimeError(f"Xochitl returned HTTP {status} for the web interface")
+                server.overlay = web_overlay(server.relay) if fb2_ready else None
+                if server.overlay:
+                    print("FB2 enabled for Import and drop.", flush=True)
                 console.bind(str(work / "console"))
                 console.listen(1)
                 print(f"Console (pauses web until exit): nc -U {shlex.quote(str(work / 'console'))}")

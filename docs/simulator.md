@@ -9,44 +9,80 @@ USB networking, cloud sync or firmware update service.
 
 ## Setup
 
-On macOS, run `brew bundle` from the repository root, then:
+For the native FB2 demo, start with [Reproduce](#reproduce). To prepare
+the emulator alone on macOS, run `brew bundle` from the repository root,
+then start a disposable Paper Pro:
 
 ```sh
-scripts/simulator.sh run
+scripts/simulator.sh files
 ```
 
-The first run downloads firmware, builds QEMU and creates the instance.
-Later runs reuse the disk under `/var/tmp/remarkable-fb2/eink-emulator/machines/`.
+The first run downloads firmware, builds QEMU and prepares the firmware
+base and machine configuration. `files` starts from that base, not the
+saved library. `scripts/simulator.sh run` uses a saved disk under
+`/var/tmp/remarkable-fb2/eink-emulator/machines/`.
 Use `scripts/simulator.sh list` to see saved instances. Pass `rm1` or `rm2`
 after `run` to select another model. Paper Pro Move does not boot here.
 
 ## My files
 
-`scripts/simulator.sh setup` and `scripts/simulator.sh run` automatically copy
-folders and `.pdf`, `.epub`, and `.fb2` files from [device-files/](../device-files/)
-into **My files** on reMarkable 1, reMarkable 2, and Paper Pro. This includes
-the editor's simulator Build and Debug actions. `scripts/sim-install.sh` copies
-the same files when installing `fb2d` on Paper Pro. Hidden entries and symlinks
-are skipped.
+Put books in [device-files/](../device-files/), using subdirectories for
+folders. Hidden entries and symlinks are skipped. The bundled samples share
+the text and illustrations of *The Tide Post*. The PDF has five pages;
+the EPUB reflows according to reader settings.
 
-Close the simulator before refreshing its saved disk. Unchanged books keep
-their reading position and notes. Replaced or removed sample books go to
-Trash. Books created on the tablet stay in place. The first update saves
-the previous disk as `disk.before-device-files.qcow2` beside `disk.qcow2`.
+- **Temporary:** `scripts/simulator.sh files` or **Debug: Paper Pro (temporary)**
+  starts a disposable guest with the host samples. Closing it discards notes.
+- **Saved:** `scripts/simulator.sh setup` stages files on a stopped disk.
+  `scripts/simulator.sh run` runs setup and boots it. The editor's model-specific
+  Build and Debug actions use the same commands. `scripts/sim-install.sh`
+  builds and stages both binaries and the simulator adapter on an existing
+  stopped Paper Pro. It does not install anything on a physical tablet.
 
-For an isolated session, run `scripts/simulator.sh files` or select
-**Debug: Paper Pro (temporary)**. This starts a separate Paper Pro with
-only the host samples. Closing the window discards the session and its notes.
+With [both binaries and the pinned assets](#reproduce), Paper Pro stages
+each local book as an [inbox submission](#inbox-and-job-state) and publishes
+it at boot. Without the prerequisites, a fresh instance reports stock
+PDF/EPUB-only mode. Restore missing assets to refresh a previously enabled
+instance. reMarkable 1 and 2 use the stock path. Only the explicit
+[KOReader experiment](#disposable-koreader-experiment) seeds raw FB2 entries.
 
-The samples share the text, illustrations, and links of *The Tide Post*.
-The PDF has five pages; the EPUB reflows according to reader settings.
-The stock launcher stages the original FB2. It does not convert it or
-substitute a PDF.
+**Before using a saved instance**, shut it down and copy its machine
+directory. The updater also keeps `disk.before-device-files.qcow2` beside
+`disk.qcow2` on the first replacement. This isn't a rolling backup.
+The native launcher tracks seeded source hashes separately in
+`/home/.fb2-seeds.json`, so a refresh doesn't re-add a deleted sample.
+Changing the bytes creates a new input. Removing a host file is not a
+request to delete a native book.
+
+### Upgrading the legacy demo
+
+The first native refresh stages `SampleFB2.fb2`. The guest imports it at
+boot. Shut down the guest after import. On the **next stopped refresh**,
+[device-files.py](../scripts/device-files.py) can move the pristine old
+Notebook to Trash. It makes a fresh `disk.before-fb2-retirement-<timestamp>.qcow2`
+backup beside the stopped disk before making this change on the scratch
+image. If the backup fails, the saved disk stays unchanged.
+
+Only the bundled root sample qualifies. The updater checks its old
+`/home/.device-files.json` path, deterministic UUID, original SHA-256,
+seed history, untouched metadata and `fb2` content, and absence of sidecars
+or ink. It also requires a unique, completed `demo` receipt, identical
+private FB2 bytes, the exact EPUB link, and an active root EPUB with a
+readable ZIP, valid checksums and the five chapters of *The Tide Post*.
+An opened Notebook rewritten as `notebook`, a moved or annotated entry,
+or an uncertain replacement stays in place with its manifest record.
+Retirement changes only the old document's parent and drops its manifest
+record. It never deletes the old payload or resets the seed history.
+
+Run `python3 -B scripts/test_sim_native.py` for the 15 native host tests. The retirement
+tests build scratch ext4 images and simulate the boot-time registration.
+They don't open a saved disk. Install e2fsprogs and host jq, and prepare
+the [native assets and binaries](#reproduce) to run every test.
 
 ## Stock reader check (Paper Pro, 3.27.1.0)
 
-In `scripts/simulator.sh files`, tap each sample, dismiss any first-use tips,
-then close it. The [EPUB](spike-artifacts/native-fb2/stock-epub.png) and
+This earlier check used a stock guest seeded with **raw** FB2 files, before
+the launcher switched to the inbox. The [EPUB](spike-artifacts/native-fb2/stock-epub.png) and
 [PDF](spike-artifacts/native-fb2/stock-pdf.png) both displayed the story and
 lighthouse. `SampleFB2.fb2` opened a [blank writing surface](spike-artifacts/native-fb2/stock-fb2.png).
 On loading the library,
@@ -55,7 +91,7 @@ Xochitl logged `Read fileType is undefined, falling back to Notebook` for
 key ''` and `no renderer possible for file type:`. After closing, `.content`
 said `notebook` instead of `fb2`. No native FB2 handler was identified.
 
-To compare in the guest before opening and after closing:
+The comparison in that guest, before opening and after closing, used:
 
 ```sh
 cd /home/root/.local/share/remarkable/xochitl
@@ -74,36 +110,37 @@ All three original files matched `shasum -a 256 device-files/*` both times:
 
 ## Disposable native import
 
-On Paper Pro 3.27.1.0 the stock reader opened an EPUB converted from
+In the earlier Paper Pro 3.27.1.0 demo the stock reader opened an EPUB converted from
 `SampleFB2.fb2`. It retained pen marks and reading position after a repeat
 drop. Use the native table of contents to change chapters: the inline
-chapter links didn't work in this test.
+chapter links didn't work in this test. The [headless web check](#headless-web-check)
+verified the updated daemon and relay on a disposable disk. The offline
+installer and [legacy migration](#upgrading-the-legacy-demo) were tested
+separately on throwaway images, not a user's saved disk.
 
 ### Reproduce
 
 Set up the [development environment](../README.md#development) and install
 `gh` and `tar`. If you haven't prepared Paper Pro yet, run
-`scripts/simulator.sh files` once and close the stock window. This prepares
-the firmware base without refreshing the samples on a saved disk.
+`scripts/simulator.sh files` once and close the temporary window. This
+prepares the firmware base without refreshing samples on a saved disk.
 
 From the repository root:
 
 ```sh
-make device
-release=/var/tmp/remarkable-fb2/target/aarch64-unknown-linux-musl/release
-scripts/dev.sh cp "$release/fb2d" dist/fb2d
-scripts/dev.sh cp "$release/converter" dist/fb2-converter
-mkdir -p target
-gh release download v19-23052026 -R asivery/rm-xovi-extensions -p xovi-aarch64.tar.gz -D target --skip-existing
-gh release download v0.4.0 -R rmitchellscott/rm-librarian -p librarian-aarch64.so -D target --skip-existing
+make dist
+scripts/simulator.sh native-assets
 python3 scripts/sim-native.py
 ```
 
-After changing Rust code, repeat `make device` **and both copy commands**.
-The [launcher](../scripts/sim-native.py) reads `dist/` without rebuilding.
-It checks the extension hashes and
-builds a temporary disk from the firmware base. It taps empty space during
-startup to avoid an idle freeze. Wait for `Native import ready` before
+Repeat `make dist` after changing Rust. It runs `make device` and copies
+the ARM64 musl releases to `dist/fb2d` and `dist/fb2-convert`.
+`native-assets` downloads XOVI v19-23052026, Librarian v0.4.0 and ARM64
+jq 1.8.1 into `target/` and checks their SHA-256 hashes.
+The [launcher](../scripts/sim-native.py) reads `dist/` without rebuilding,
+checks the assets and builds a temporary disk from the firmware base.
+It taps empty space during startup to avoid an idle freeze.
+Wait for `Native import ready` before
 using the display. The printed directory contains `console.log`, a serial
 socket (`nc -U "$work/console"` with `work` set to that directory) and
 `qmp.sock`. Type `exit` to give the serial port back to the web interface.
@@ -112,15 +149,16 @@ socket (`nc -U "$work/console"` with `work` set to that directory) and
 The [guest script](../scripts/native-guest.sh) restarts Xochitl **once**
 with a `/run` override for XOVI, its message broker and
 [Librarian 0.4.0](https://github.com/rmitchellscott/rm-librarian/blob/v0.4.0/src/main.cpp).
-No AppLoad, QML patch or KOReader is active. It registers the reference EPUB
-twice through the adapter and checks for the same UUID. A runtime systemd
-service runs `fb2d`. Renaming `.sample.part` to `SampleFB2.fb2` inside the
-private inbox publishes the source. Expect exactly **SampleEPUB** and
-**The Tide Post** in My files, both EPUBs. The latter display name is set
-by the harness for this fixture; other drops get a hash-based name.
+No AppLoad, QML patch or KOReader is active. The guest publishes both the
+reference EPUB and the sample FB2 to the private inbox. A runtime systemd
+service runs `fb2d`. The demo checks for two distinct receipts, matching
+source bytes and a resolving private EPUB link before reporting readiness.
+Look for **SampleEPUB** and **The Tide Post**, both EPUBs. The latter
+display name is specific to this fixture. Other imports use the filename
+stem when safe for the broker, or a hash-based title.
 
-- `python3 scripts/sim-native.py --reference-only` exercises live
-  registration without Rust binaries.
+- `python3 scripts/sim-native.py --reference-only` exercises the registrar
+  twice on the same reference EPUB, without Rust binaries or web FB2 intake.
 - `python3 scripts/sim-native.py --offline dist/sample.epub` stages the
   [CLI output](../README.md#development) and the reference **before boot**. This stock rendering
   control has no extensions, daemon or live import. Both the live and
@@ -136,43 +174,156 @@ by the harness for this fixture; other drops get a hash-based name.
 ### Inbox and job state
 
 The [packaged service](../src/packages/remarkable-fb2/fb2d.service) runs
-`fb2d` without a registrar. It only queues EPUBs. The disposable launcher
-adds `--registrar` to publish them through Librarian. Neither service
-listens on the network. `scripts/sim-install.sh` copies only the daemon
-binary and stock samples to a saved disk; it doesn't set up native import.
+`fb2d` without a registrar. It converts and validates FB2, then leaves
+books queued. The native simulator adds `--registrar` to publish through
+Librarian. Neither service listens on the network. One daemon owns a
+private root at a time. `--once` scans and processes available work once.
+In normal service mode the daemon waits for renames into `inbox/`.
 
-To repeat the sample drop, run these commands **inside the live guest**
-after `Native import ready`:
+The default root is `/home/root/.local/share/remarkable-fb2` (mode `0700`).
+Use `--root PATH` for isolated tests. The native library defaults to
+`../remarkable/xochitl` relative to that root; `--library PATH` overrides
+it for a mock library. `fb2-convert` must be next to `fb2d` unless you
+specify `--converter PATH`.
 
-```sh
-root=$HOME/.local/share/remarkable-fb2
-job=$root/jobs/$(cat /run/native-import)
-cp "$job/original.fb2" "$root/staging/repeat.part" &&
-  mv "$root/staging/repeat.part" "$root/inbox/repeat.fb2"
-journalctl -b -u native-fb2d -o short-precise --no-pager
+Each producer creates `staging/<id>/` with two closed regular files:
+`payload` and `metadata.json`. Use a unique ID of up to 128 ASCII letters,
+digits, hyphens or underscores. For example:
+
+```json
+{"originalName":"Title.fb2","source":"local","destination":"Books/Fiction"}
 ```
 
-Publish a closed file by renaming it on the same filesystem to a unique
-name ending in lowercase `.fb2`. Never write directly to a final name:
-the running daemon watches for renames, but the startup scan assumes all
-final names are complete. The daemon processes one book at a time. It
-requires `sha256sum`, a private root (`0700`) and a sibling `fb2-converter`
-unless `--converter` specifies another path.
+`source` is `web`, `demo`, `local` or `usb-drive`. Use `""` for root, a
+lowercase folder UUID or a relative path for `destination`. Do not use an
+absolute path, empty path components, `.` or `..`. The adapter can request
+missing folders by path. Ambiguous names, a missing UUID, a trashed folder
+or a changed parent do not authorize importing at root. The simulator's
+broker also rejects paths over 512 characters and delimiters such as
+commas, colons, backslashes and angle brackets.
 
-- `jobs/<source-sha256>/` holds `original.fb2`, validated `book.epub` and,
-  after registration, `imported.uuid`. Changing the filename doesn't create
-  another job. Changing the source bytes creates a new one.
-- Empty inputs and files over 64 MiB go to `rejected/`. Worker output is
-  limited to 128 MiB per file. The default timeout is 120 seconds per worker.
+Sync both files and their directory, rename the whole directory to
+`inbox/<id>/` on the same filesystem, then sync both parent directories.
+Do not write directly to a final name: the startup scan assumes it is
+complete. Legacy closed `.fb2` file drops and a pre-upgrade `pending.fb2`
+are still accepted. Incomplete submissions, linked payloads, unsupported
+formats, empty files and inputs over 64 MiB go to `rejected/`.
+
+`jobs/<source-sha256>/` contains active or unresolved work. The daemon
+deduplicates by **source bytes**, across filenames and sources. It converts
+only FB2 (`original.fb2` → validated `book.epub`). EPUB, PDF and RMDOC pass
+through unchanged. The simulator registrar **refuses RMDOC** before calling
+Librarian: 0.4.0 uses `unzip -o` with the archive's embedded UUID, which
+can overwrite existing books and notes. The job stays private. RMDOC web
+uploads still use the stock handler. Worker output is limited to 128 MiB per file; the default
+`--timeout-secs` is 120 per worker.
+
+### Private library and recovery
+
+After a verified import, Xochitl owns the document, annotations and reading
+position. The only permanent private receipt is `library/<uuid>.metadata`.
+It contains `originalName`, `originalFormat`, `targetFormat`, `source`,
+`sha256` and UTC `importedAt`. The filename supplies the Xochitl UUID.
+FB2 imports also keep the exact original as `<uuid>.fb2` and a symlink
+`<uuid>.epub` to `../../remarkable/xochitl/<uuid>.epub`. Native pass-through
+books need only the receipt. Never write through the link.
+
+The daemon records `registering` before calling one registrar with the
+absolute book path, lowercase source SHA-256, destination, original filename
+and lowercase target format without a dot. It expects one lowercase UUID
+on stdout and exit status zero. It then checks the unique native payload,
+document type and parent. It syncs the original and link before publishing
+the receipt by atomic rename. Only then can it remove the job.
+
+- On startup, receipts rebuild the hash index. A successful registrar reply
+  in `registered` lets the daemon recheck the native document and finish
+  an interrupted archive without calling the registrar again. A committed
+  receipt permits cleanup of the matching job. Conflicts require inspection.
+- Existing `jobs/<hash>/imported.uuid` jobs migrate only if the original
+  hashes correctly and the retained EPUB matches one native document of
+  the right type and UUID. Unknown historical provenance stays `null`.
+  Unverifiable jobs keep their files and never trigger another registration.
 - Check `error.txt` for the attempt count and last failure. Conversion
-  failures get up to three attempts. A registrar can return exit code 75
-  to confirm that nothing was imported and allow a retry. If `registering`
-  remains without a receipt, [reconcile the result](#reading-and-recovery-checks)
-  before retrying. A repeat drop won't override that hold.
+  errors get up to three attempts. Registrar exit 75 confirms **no import**
+  and permits retry. A timeout, lost reply or malformed UUID is ambiguous.
+  If `registering` remains without `registered` or a verified legacy UUID,
+  stop the daemon and compare `registrar.stdout`, the retained payload,
+  native metadata and parent. Never clear intent, rerun the registrar or
+  fall back to another uploader on the strength of a filename alone.
+  If an operator independently verifies a single matching UUID, that UUID
+  can be recorded in the stopped job's `imported.uuid` for the migration
+  check on restart. Keep the intent and retained book intact. Do not add a
+  second response if `registered` already exists.
+
+Rename, move, Trash and restore leave the original attached to its UUID.
+A repeat drop reports the existing location in the daemon log when available.
+On a disposable Paper Pro 3.27.1.0, moving a nested EPUB to Trash changed
+its parent to `trash`. Restore kept the UUID and returned it to root.
+After permanent deletion, Xochitl removed the document files and left
+`<uuid>.tombstone` containing a 24-byte timestamp. That's an observation
+from this build, not a guarantee or an automatic cleanup trigger.
+
+Neither the marker alone, a broken link nor a missing listing proves
+permanent deletion. **Only after independently confirming permanent
+deletion**, stop the daemon, back up the private library and run
+`fb2d --root "$root" --confirm-deleted "$uuid" "$hash"` against the same
+native library. Supply the full source SHA-256 from the receipt and the
+same `--library` override if used.
+
+The command accepts an otherwise absent native UUID with or without a
+single regular `<uuid>.tombstone` (1 byte to 32 KiB). It leaves the marker
+untouched. A symlink, hard-linked marker, other native remnant for the UUID,
+unresolved job or mismatched receipt blocks cleanup. Do not remove native
+files to force this check. Successful cleanup removes only the private
+original, link itself, receipt and associated registration state. A later
+deliberate submission can import those bytes again. Cleanup does not reset
+the simulator's seed history or delete host or drive files.
+
+### Read-only drive import
+
+`fb2d --root PATH --import-drive MOUNT` reads only `MOUNT/Import/` on an
+**already mounted** drive and exits after a single pass. Subdirectories
+become relative destinations. Use a private root outside the mount. No
+browser, USB web session or network service is required. Run again after
+reconnecting. An interrupted copy cannot publish a partial submission.
+
+To try it from the repository root with a fake mount in the Linux
+development environment, run:
+
+```sh
+make build
+scripts/dev.sh sh -eu -c '
+  work=$(mktemp -d)
+  mkdir -p "$work/drive/Import/Books/Fiction"
+  cp device-files/SampleFB2.fb2 "$work/drive/Import/Books/Fiction/"
+  for scan in 1 2; do
+    cargo run --locked -p fb2d -- --root "$work/private" --import-drive "$work/drive"
+  done
+  sha256sum "$work/drive/Import/Books/Fiction/SampleFB2.fb2" "$work/private/jobs/"*/original.fb2
+  printf "Queued EPUB: %s\n" "$work/private/jobs/"*/book.epub
+'
+```
+
+This queues one EPUB without a registrar. Publishing requires a compatible
+`--registrar` and native library. The simulator adapter is guest-only;
+do not run a second daemon against the same root.
+
+We also booted a disposable Paper Pro with the stopped-disk installer
+applied to a scratch image, without starting the web relay or configuring
+USB networking. Both USB interfaces reported `NO-CARRIER`. The demo
+imported one PDF, one EPUB and one converted FB2. After stopping
+`native-fb2d`, two `--import-drive` scans with the guest registrar created
+`Offline/Fiction/Test` once and recognized a renamed copy of the root demo
+without moving it. Both source hashes matched the private originals and
+`jobs/` was empty. This tested a directory, not physical USB host mode,
+power delivery or automounting.
 
 ### Reading and recovery checks
 
-1. Open **The Tide Post** and dismiss the tips. Page overview showed
+These reader observations are from the earlier disposable demo. To repeat
+the checks with the current archive, open **The Tide Post**:
+
+1. Dismiss the tips. Page overview showed
    [five illustrated chapters and a blank sixth page](spike-artifacts/native-pages.png).
    The `.content` metadata contained *The Tide Post* and *Mira Reed*. The
    five native table-of-contents entries targeted pages 1–5. Selecting
@@ -186,21 +337,44 @@ unless `--converter` specifies another path.
    annotations. `textScale` changed from 1 to 2 and `pageCount` from 6 to
    10. With `T`, swipe to *A road in the sea* on page 4. With `P`, underline
    the title and draw a check mark. Close the book.
-3. [Repeat the drop](#inbox-and-job-state), wait for `duplicate` in the journal, then
+3. Repeat the drop using the guest commands below, wait for `duplicate`
+   in the journal, then
    [reopen the book](spike-artifacts/native-reopen.png). It resumed on page
    4 (`lastOpenedPage: 3`), with both strokes. The UUID, EPUB, original FB2
    and ink file hashes stayed unchanged. This tests notes **after** reflow,
    not alignment across subsequent layout changes.
 
+Inside the disposable demo guest after `Native import ready`, find the
+sample by its receipt, compare the hashes and publish a duplicate:
+
 ```sh
 root=$HOME/.local/share/remarkable-fb2
-job=$root/jobs/$(cat /run/native-import)
 lib=$HOME/.local/share/remarkable/xochitl
-uuid=$(cat "$job/imported.uuid")
-sha256sum "$job/original.fb2" "$job/book.epub" "$lib/$uuid.epub" "$lib/$uuid"/*.rm
+hash=$(cat "$HOME/native/demo.fb2.sha256")
+(
+  set -eu
+  receipt=$("$HOME/native/jq" -nr --arg hash "$hash" '
+    [inputs | select(.sha256 == $hash) | input_filename] |
+    if length == 1 then .[0] else error("expected one receipt") end
+  ' "$root"/library/*.metadata)
+  uuid=${receipt##*/}
+  uuid=${uuid%.metadata}
+  test "$root/library/$uuid.epub" -ef "$lib/$uuid.epub"
+  sha256sum "$root/library/$uuid.fb2" "$lib/$uuid.epub"
+  for ink in "$lib/$uuid"/*.rm; do
+    if test -f "$ink"; then sha256sum "$ink"; fi
+  done
+  stage=$(mktemp -d "$root/staging/repeat-XXXXXX")
+  cp "$root/library/$uuid.fb2" "$stage/payload"
+  printf '%s\n' '{"originalName":"Repeat.fb2","source":"local","destination":""}' > "$stage/metadata.json"
+  sync
+  mv "$stage" "$root/inbox/${stage##*/}"
+  sync
+)
+journalctl -b -u native-fb2d -o short-precise --no-pager
 ```
 
-We also exercised these failures, in disposable guests only:
+The pre-archive implementation also exercised these failures in disposable guests:
 
 - A truncated `<FictionBook>` failed three attempts and retained the source
   and `error.txt` without an EPUB. The daemon continued accepting drops.
@@ -208,16 +382,15 @@ We also exercised these failures, in disposable guests only:
   transient service and starting the normal one discarded scratch output
   and imported the second book once without restarting Xochitl.
 - A test registrar paused after Librarian returned a UUID. Killing its
-  service before `imported.uuid` was committed left `registering` intact.
-  Restart and re-drop did **not** import again. This state needs manual
-  reconciliation. With the daemon stopped we matched `registrar.stdout`
-  against the native EPUB bytes and the [adapter](../scripts/native-register.sh)
-  result before moving aside the intent in the private job directory.
-  Restart recorded the same UUID, with no additional broker import.
-  Don't clear an uncertain intent or assume a filename proves identity.
+  service before the legacy `imported.uuid` was committed left `registering`
+  intact. Restart and re-drop did **not** import again. Manual reconciliation
+  matched `registrar.stdout` to the native EPUB and recovered the same UUID
+  without an additional broker import. Use the [current recovery rules](#private-library-and-recovery)
+  for new jobs.
 
-The adapter assumes one writer and a tiny, fresh library. It looks for a
-unique byte match to the **retained** EPUB, checks its companion files and
+The [adapter](../scripts/native-register.sh) assumes one writer and a small
+library. It looks for a unique byte match to the **retained** EPUB or PDF,
+checks its companion files and
 uses a per-source request marker. Fresh conversions needn't be byte-identical.
 Only Librarian's `importDocument` performs live registration. That extension
 itself creates files and queues library notifications; it isn't an official
@@ -225,10 +398,11 @@ transactional importer. A UUID alone doesn't prove the UI loaded the book.
 
 ### Emulator measurements
 
-Two ARM64 release runs in QEMU, not hardware benchmarks. For the 45,907-byte
-sample, `busybox time -v ~/native/fb2-converter "$job/original.fb2" /tmp/bench.epub`
-in a fresh guest measured 0.08 s and 7,168–7,200 KiB peak RSS on a separate
-warm conversion. The daemon's `/proc/$(pidof fb2d)/status` showed a 736 KiB
+Two earlier ARM64 release runs in QEMU, not hardware benchmarks. For the
+45,907-byte sample, a separate warm conversion measured 0.08 s and
+7,168–7,200 KiB peak RSS. The equivalent command today is
+`busybox time -v ~/native/fb2-convert "$root/library/$uuid.fb2" /tmp/bench.epub`
+with a fresh output path. The daemon's `/proc/$(pidof fb2d)/status` showed a 736 KiB
 `VmHWM` excluding workers. The registered EPUBs were 33,581 and 33,583 bytes.
 Guest journal time from `watching` to `imported` was 1.09 and 0.78 s,
 including queueing and registration. Separately, the first reader open
@@ -247,7 +421,101 @@ The server binds only to `127.0.0.1`. Concurrent sessions use the next free
 port starting at 8088. To require a specific port, set
 `REMARKABLE_FB2_WEB_PORT=9000` before launch or use `--port` with `sim-web.py`.
 An explicitly selected port must be free. The launcher prints the URL
-without opening a browser. Web access does not enable FB2 conversion.
+without opening a browser. `Stock web interface ready` alone means only
+that the relay is available.
+
+### Import or drop an FB2
+
+Use the [native demo](#reproduce) and look for `FB2 enabled for Import and drop.`
+If that message is missing, don't assume the page will accept FB2. The
+guest checks firmware 3.27.1.0 and inbox readiness. The relay checks the
+stock JavaScript digest and hook before serving a temporary
+[page change](../scripts/web-import.js). It does not replace the firmware
+asset, install a second site or expose another HTTP route.
+
+Open the printed URL. Choose **My files** or a folder and use **Import**
+or drop files. For a new import use a plain FB2 with different bytes from
+the bundled sample; renaming the sample just tests deduplication.
+The page captures the folder at selection or drop. Only names ending
+in `.fb2` (case-insensitive) take the inbox path through the existing
+same-origin `POST /upload`. Conversion runs in the guest. Supported EPUB,
+PDF and RMDOC web uploads stay on the stock path, including in mixed
+selections. They don't get private receipts from `fb2d`.
+
+- **Verified at …** (HTTP 201) shows the current path and UUID, including
+  for a duplicate. The guest checked the unique receipt, archived FB2 hash,
+  EPUB link, unique native payload, document type and folder chain. This
+  doesn't test opening the book in the reader.
+- **Already in Trash** (409) means the book or an ancestor is in Trash.
+  Restore it on the tablet. A duplicate upload won't move it.
+- **Queued** (202) means the guest accepted the submission. Refresh later.
+- **Unconfirmed** or a lost response needs [reconciliation](#private-library-and-recovery).
+  Do not send the file to a second importer. An import error may leave
+  `jobs/<sha256>/error.txt` for diagnosis.
+
+### Headless web check
+
+Run the [native demo](#reproduce) with `python3 scripts/sim-native.py --headless`.
+After `FB2 enabled for Import and drop.`, use the printed `nc -U` command.
+Create the test folders in this **disposable guest** and copy the returned
+`Harbour` UUID. Exit the console to resume HTTP.
+
+```sh
+systemd-run --pipe --quiet --wait -p RuntimeMaxSec=15 bash -ec \
+  'echo ">eensureFolder:WebChecks/Harbour" > /run/xovi-mb; cat /run/xovi-mb-out'
+exit
+```
+
+On the host, set `base` to the printed origin (no trailing slash), `folder`
+to that UUID and `book` to a valid FB2 with new content. List root immediately
+before uploading to test that the explicit FB2 destination wins.
+
+```sh
+curl -sS "$base/documents/"
+curl -i -H "Origin: $base" -H "X-FB2-Destination: $folder" \
+  -F "file=@$book;filename=Winter Signal.Fb2;type=application/x-fictionbook+xml" "$base/upload"
+curl -sS "$base/documents/$folder"
+curl -i -H "Origin: $base" -H "X-FB2-Destination: $folder" \
+  -F 'file=@device-files/SampleFB2.fb2;type=application/octet-stream' "$base/upload"
+curl -sS "$base/documents/"
+curl -sS "$base/documents/$folder"
+curl -i -H "Origin: $base" -F file=@device-files/SampleEPUB.epub "$base/upload"
+curl -sS "$base/documents/$folder"
+```
+
+On Paper Pro 3.27.1.0 both FB2 requests returned 201. **Winter Signal**
+was the only EPUB in `WebChecks/Harbour`; its listing matched the returned
+UUID and `Parent` was the `Harbour` UUID. The duplicate returned
+`My files/The Tide Post` with the original demo UUID and didn't change either listing.
+The stock EPUB request returned 201 without a UUID and added a second,
+distinct EPUB in `Harbour`. Compare IDs, not titles.
+
+### Concurrent FB2 uploads and a lost reply
+
+After [setup](#reproduce), run `python3 -B scripts/smoke-web.py`. The
+[smoke test](../scripts/smoke-web.py) starts its own disposable headless
+Paper Pro, creates the folders above, and shuts the guest down via QMP.
+Add `--epub "/path/to/book.epub"` to test a multi-megabyte stock upload
+first. The test checks for HTTP 201, exactly one new EPUB in the root
+listing, and a working relay for the subsequent FB2 requests.
+
+On 3.27.1.0 two HTTP clients paused halfway through separate `POST /upload`
+bodies while other requests listed `Harbour` and root. Both uploads then
+finished. **East Signal** appeared once in `WebChecks` and **West Signal**
+once in `WebChecks/Harbour`, with distinct EPUB UUIDs and the requested
+parents. The second client closed without reading its response. We found
+**West Signal** in the listing before retrying the same bytes. The retry
+returned its existing UUID and path; all three listings stayed unchanged.
+
+These requests overlapped on localhost. The relay still serializes guest
+transfers. The lost reply was between client and relay, not between `fb2d`
+and the registrar. `python3 -B scripts/test_sim_web.py` runs the 16 Python
+web tests, including the page callback check when Node is installed.
+Run that check separately with `node scripts/test_web_import.js`. Actual
+browser tabs, picker/drop events and concurrent **stock** uploads remain
+unverified.
+
+### Stock upload comparison
 
 For a standalone test with a prepared Paper Pro firmware base, run
 `python3 scripts/sim-web.py` and open the printed URL. In **Books**,
@@ -260,17 +528,19 @@ interface the name `usb0` and address `10.11.99.1` before restarting Xochitl.
 On saved simulator disks the launcher stages `/home/.sim-web.sh` and enables
 `WebInterfaceEnabled` in the guest settings. The link itself is temporary.
 The [host relay](../scripts/sim-web.py) forwards web assets, listings, uploads
-and downloads over the serial console. Xochitl serves the page and processes
-imports. The relay doesn't require XOVI, Librarian, an FB2 converter or
-a physical USB connection. Use small books: requests are serialized, the relay caps multipart
+and downloads over the serial console. Xochitl handles stock uploads without
+XOVI, Librarian, an FB2 converter or a physical USB connection. Use small
+books: requests are serialized, the relay caps complete multipart
 bodies at 15 MiB, and the page times out after 30 seconds. Check the library
 before retrying a timed-out upload.
 
 On 3.27.1.0, listing **Books** and then sending an EPUB with no parent field
 returned HTTP 201 and `{"status":"Upload successful"}`. The subsequent
 listing showed a new EPUB with the **Books** parent ID. The response body
-didn't include its UUID. This verifies one sequential import, not what
-happens when multiple tabs or concurrent uploads change folders.
+didn't include its UUID. In another disposable run we listed **Books/Fiction**
+and then root before posting: the book landed at root. A separate upload
+to **Books/Fiction** committed despite a client timeout. These were
+interleaved HTTP requests, not tests of simultaneous stock browser tabs.
 
 ## USB drag-and-drop: review before hardware
 
@@ -289,7 +559,7 @@ debugfs -R 'cat /usr/bin/xochitl' "$image" |
   strings | rg -C 10 'uploadrequest.cpp'
 ```
 
-- The page's `importFiles` callback checks lowercased filename endings
+- The unmodified page's `importFiles` callback checks lowercased filename endings
   (`pdf`, `rmdoc`, `epub`, without requiring a dot). A single `.fb2`
   rejects the entire selection before upload.
 - For each accepted file, `Cx` calls `jd(currentFolder)` first: a listing
@@ -305,18 +575,13 @@ debugfs -R 'cat /usr/bin/xochitl' "$image" |
   MIME checks, folder semantics or a returned UUID. The client expects PDF,
   EPUB and RMDOC support. No evidence establishes native FB2 support.
 
-**Proposal, not implemented:** use a temporary, version- and digest-checked
-overlay of the stock page. Split only exact `.fb2` suffixes (case-insensitive)
-out of the selection; keep the existing importer and errors for the rest.
-Capture the current folder ID at drop time. An approved same-origin bridge
-would publish a closed file by atomic rename into the private inbox and
-associate that ID with the job. A page-only change cannot write the inbox.
-Do not add a second website. Prefer the stock EPUB upload over Librarian
-only if the destination and resulting UUID can be reconciled reliably.
-Use **one** registrar per job. An ambiguous timeout requires reconciliation,
-not a second upload or automatic fallback.
+The [simulator overlay](#import-or-drop-an-fb2) depends on the localhost
+serial relay. It does not establish that a physical tablet can publish
+browser uploads into the private inbox. The [drive adapter](#read-only-drive-import)
+is a separate filesystem reader. Emulated USB networking is not evidence
+that a tablet can power, mount or read removable storage.
 
-**Stop for approval.** Before any tablet, upload or sync changes, agree on
+**Stop for approval.** Before any physical tablet, USB host or sync changes, agree on
 a backed-up, unpaired test device and rollback. Check the exact build and
 asset digest, then test stock uploads at root and in nested folders, inspect
 the response and compare new IDs. Check two tabs, navigation mid-upload,
@@ -347,7 +612,7 @@ python3 scripts/sim-fb2.py paperpro
 The test starts from the firmware base with a fresh home partition, not the
 saved library. It stages only the three samples plus a second FB2, *Mountain
 Test*. The two FB2 UUIDs go into [the QML patch](../scripts/fb2-open.qmd).
-Nothing is installed by the normal simulator commands.
+Normal simulator commands do not install this KOReader experiment.
 
 1. The launcher starts `fb2-guest.sh` automatically and keeps the guest awake
    while it builds the Qt resource table. Wait for `Stock web interface ready`.
@@ -418,12 +683,15 @@ Power key to wake the tablet. The macOS window keeps the display aspect ratio.
 
 Run the `nc -U …/console` command printed at startup in another terminal
 for a guest root prompt. The web relay pauses while the console owns the
-serial port. Type `exit` to resume web access. The library lives
-at `/home/root/.local/share/remarkable/xochitl/`. Back it up before changing it:
+serial port. Type `exit` to resume web access. Xochitl owns
+`/home/root/.local/share/remarkable/xochitl/`. Back up the private originals
+and receipts separately from the native files. For a temporary guest copy:
 
 ```sh
 tar -C /home/root/.local/share/remarkable -czf /tmp/xochitl-backup.tgz xochitl
+tar -C /home/root/.local/share -czf /tmp/fb2-backup.tgz remarkable-fb2
 ```
 
-That archive is temporary and stays inside the guest. For a persistent backup,
+The second command applies only to a guest with a private inbox. Both
+archives stay inside the guest. For a persistent backup,
 run `poweroff` in the guest before copying its machine directory on the host.

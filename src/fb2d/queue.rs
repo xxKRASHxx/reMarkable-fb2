@@ -1,129 +1,18 @@
-use crate::{epub, worker, Config};
+use crate::archive::{self, Index};
+use crate::inbox::{target, Submission};
+use crate::storage::{
+    hash, is_hash, is_uuid, present, publish, record, remove, sync, text, MAX_METADATA, MAX_SOURCE,
+};
+use crate::{epub, native, worker, Config};
 use anyhow::{bail, ensure, Context, Result};
-use rustix::fs::{renameat_with, RenameFlags, CWD};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-const MAX_SOURCE: u64 = 64 * 1024 * 1024;
 const MAX_ATTEMPTS: u32 = 3;
 
-fn sync(dir: &Path) -> Result<()> {
-    File::open(dir)?.sync_all()?;
-    Ok(())
-}
-
-fn publish(from: &Path, to: &Path) -> Result<()> {
-    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?;
-    sync(to.parent().unwrap())
-}
-
-fn record(dir: &Path, name: &str, text: &str) -> Result<()> {
-    let temp = dir.join(".state.tmp");
-    let mut file = File::create(&temp)?;
-    writeln!(file, "{text}")?;
-    file.sync_all()?;
-    fs::rename(temp, dir.join(name))?;
-    sync(dir)
-}
-
-fn remove(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
-        Ok(()) => sync(path.parent().unwrap()),
-    }
-}
-
-fn is_hash(name: &str) -> bool {
-    name.len() == 64
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
-fn hash(path: &Path) -> Result<String> {
-    let meta = path.symlink_metadata()?;
-    ensure!(
-        meta.is_file() && meta.nlink() == 1 && meta.len() <= MAX_SOURCE,
-        "invalid retained source"
-    );
-    let output = Command::new("sha256sum")
-        .stdin(File::open(path)?)
-        .output()?;
-    let text = std::str::from_utf8(&output.stdout)?;
-    let digest = text.split_whitespace().next().unwrap_or_default();
-    ensure!(
-        output.status.success() && is_hash(digest),
-        "sha256sum failed"
-    );
-    Ok(digest.to_owned())
-}
-
-pub fn accept(root: &Path, path: &Path) -> Result<bool> {
-    if path.extension().is_none_or(|ext| ext != "fb2") {
-        return Ok(false);
-    }
-    match path.symlink_metadata() {
-        Ok(meta) if !meta.is_file() => return Ok(false),
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err.into()),
-        _ => {}
-    }
-    // Claim before hashing: a producer can reuse the name once it disappears.
-    publish(path, &root.join("pending.fb2"))?;
-    sync(&root.join("inbox"))?;
-    recover(root)?;
-    Ok(true)
-}
-
-fn reject(root: &Path, reason: &str) -> Result<()> {
-    let id = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)?
-        .as_nanos();
-    let path = root.join("rejected").join(format!("{id}.fb2"));
-    eprintln!("{reason}; retaining at {path:?}");
-    publish(&root.join("pending.fb2"), &path)?;
-    sync(root)
-}
-
-pub fn recover(root: &Path) -> Result<()> {
-    let pending = root.join("pending.fb2");
-    let meta = match pending.symlink_metadata() {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err.into()),
-    };
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() == 0 || meta.len() > MAX_SOURCE {
-        return reject(root, "invalid file type, link count or size");
-    }
-    File::open(&pending)?.sync_all()?;
-    let digest = hash(&pending)?;
-    let jobs = root.join("jobs");
-    let dir = jobs.join(&digest);
-    fs::create_dir_all(&dir)?;
-    ensure!(dir.symlink_metadata()?.is_dir(), "invalid job path");
-    sync(&jobs)?;
-    let original = dir.join("original.fb2");
-    if original.try_exists()? {
-        if hash(&original).as_deref().ok() != Some(&digest) {
-            return reject(root, &format!("cannot verify retained original: {digest}"));
-        }
-        remove(&pending)?;
-        eprintln!("{digest}: duplicate");
-    } else {
-        publish(&pending, &original)?;
-        sync(root)?;
-    }
-    Ok(())
-}
-
-// The files are the state machine. A crash can discard a temporary conversion,
-// never the original or a durable registration intent.
-pub fn process(config: &Config) -> Result<bool> {
+pub fn process(config: &Config, index: &mut Index) -> Result<bool> {
     let mut retry = false;
     for entry in fs::read_dir(config.root.join("jobs"))? {
         let entry = entry?;
@@ -132,21 +21,36 @@ pub fn process(config: &Config) -> Result<bool> {
         let Some(digest) = digest.to_str().filter(|s| is_hash(s)) else {
             continue;
         };
-        if !entry.file_type()?.is_dir()
-            || dir.join("imported.uuid").try_exists()?
-            || dir.join("registering").try_exists()?
-            || (config.registrar.is_none() && dir.join("book.epub").try_exists()?)
-        {
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let registered = present(&dir.join("imported.uuid"))? || present(&dir.join("registered"))?;
+        let intent = dir.join("registering");
+        if !registered && present(&intent)? {
+            // A crash, timeout or lost reply cannot authorize another call.
             continue;
         }
         let error = dir.join("error.txt");
         let mut attempts = 0;
-        if error.try_exists()? {
-            attempts = fs::read_to_string(&error)?
-                .lines()
-                .next()
-                .context("missing attempt count")?
-                .parse()?;
+        // Archive recovery and migration don't call any worker, so they can
+        // always be reconciled on restart, even after all retries are spent.
+        if !registered && present(&error)? {
+            // A damaged retry counter must neither reset this job's budget
+            // nor prevent independent jobs from being processed.
+            let count = text(&error, MAX_METADATA).and_then(|value| {
+                Ok(value
+                    .lines()
+                    .next()
+                    .context("missing attempt count")?
+                    .parse()?)
+            });
+            attempts = match count {
+                Ok(count) => count,
+                Err(err) => {
+                    eprintln!("{digest}: invalid retry state; reconcile before retry: {err:#}");
+                    continue;
+                }
+            };
             if attempts >= MAX_ATTEMPTS {
                 continue;
             }
@@ -157,96 +61,180 @@ pub fn process(config: &Config) -> Result<bool> {
                 continue;
             }
         }
-        if let Err(err) = run_job(config, &dir, digest) {
-            attempts += 1;
-            eprintln!("{digest}: attempt {attempts}: {err:#}");
-            record(&dir, "error.txt", &format!("{attempts}\n{err:#}"))?;
-            retry |= attempts < MAX_ATTEMPTS && !dir.join("registering").try_exists()?;
-        } else {
-            remove(&error)?;
+        match run_job(config, index, &dir, digest, registered) {
+            Ok(true) => archive::retire(&config.root, &dir)?,
+            Ok(false) => remove(&error)?,
+            Err(err) => {
+                attempts += 1;
+                eprintln!("{digest}: attempt {attempts}: {err:#}");
+                record(&dir, "error.txt", &format!("{attempts}\n{err:#}"))?;
+                retry |= attempts < MAX_ATTEMPTS && !registered && !present(&intent)?;
+            }
         }
     }
     Ok(retry)
 }
 
-fn convert(config: &Config, input: &Path, temp: &Path, book: &Path) -> Result<()> {
-    let mut command = Command::new(&config.converter);
-    command.arg(input).arg(temp).stdout(Stdio::null());
-    let status = worker::wait(worker::spawn(&mut command)?, config.timeout)?;
-    ensure!(status.success(), "converter: {status}");
-    epub::validate(temp).context("invalid converter output")?;
-    File::open(temp)?.sync_all()?;
-    publish(temp, book)
-}
-
-fn run_job(config: &Config, dir: &Path, digest: &str) -> Result<()> {
-    let input = dir.join("original.fb2");
-    ensure!(hash(&input)? == digest, "retained original changed");
-    let book = dir.join("book.epub");
-    if !book.try_exists()? {
-        // The converter uses its own temporary files. Discard the entire
-        // scratch directory on failure or after an interrupted conversion.
-        let scratch = dir.join("converting");
-        if scratch.try_exists()? {
-            fs::remove_dir_all(&scratch)?;
-        }
-        fs::create_dir(&scratch)?;
-        let result = convert(config, &input, &scratch.join("output.epub"), &book);
+fn convert(config: &Config, input: &Path, book: &Path) -> Result<()> {
+    let dir = input.parent().unwrap();
+    let scratch = dir.join("converting");
+    if present(&scratch)? {
         fs::remove_dir_all(&scratch)?;
-        result?;
-        eprintln!("{digest}: ready {book:?}");
-    } else {
-        epub::validate(&book).context("invalid queued EPUB")?;
     }
-    let Some(registrar) = &config.registrar else {
-        return Ok(());
-    };
-
-    // The adapter must reconcile by hash before importing. Even valid stdout is
-    // not a receipt without a successful exit. Leave intent in place on ambiguity;
-    // an operator must verify the UUID or prove absence before clearing intent.
-    let stdout = dir.join("registrar.stdout");
-    let mut command = Command::new(registrar);
-    command
-        .arg(&book)
-        .arg(digest)
-        .stdout(File::create(&stdout)?);
-    let intent = dir.join("registering");
-    record(dir, "registering", digest)?;
-    let child = match worker::spawn(&mut command) {
-        Ok(child) => child,
-        Err(err) => {
-            remove(&intent)?;
-            return Err(err);
-        }
-    };
-    let status = worker::wait(child, config.timeout)?;
-    if status.code() == Some(75) {
-        remove(&intent)?;
-        bail!("registrar confirmed no import; safe to retry");
-    }
-    ensure!(
-        status.success(),
-        "registrar: {status}; reconcile before retry"
-    );
-    ensure!(stdout.metadata()?.len() <= 128, "oversized receipt");
-    let text = fs::read_to_string(&stdout)?;
-    let uuid = text.trim();
-    ensure!(
-        is_uuid(uuid),
-        "invalid registrar UUID; reconcile before retry"
-    );
-    record(dir, "imported.uuid", uuid)?;
-    remove(&intent)?;
-    remove(&stdout)?;
-    eprintln!("{digest}: imported {uuid}");
-    Ok(())
+    fs::create_dir(&scratch)?;
+    let temp = scratch.join("output.epub");
+    let result = (|| {
+        let mut command = Command::new(&config.converter);
+        command.arg(input).arg(&temp).stdout(Stdio::null());
+        let status = worker::wait(worker::spawn(&mut command)?, config.timeout)?;
+        ensure!(status.success(), "converter: {status}");
+        epub::validate(&temp).context("invalid converter output")?;
+        sync(&temp)?;
+        publish(&temp, book)
+    })();
+    fs::remove_dir_all(&scratch)?;
+    result
 }
 
-fn is_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => c == b'-',
-            _ => c.is_ascii_hexdigit(),
-        })
+fn run_job(
+    config: &Config,
+    index: &mut Index,
+    dir: &Path,
+    digest: &str,
+    registered: bool,
+) -> Result<bool> {
+    let submission = present(&dir.join("metadata.json"))?
+        .then(|| Submission::load(dir))
+        .transpose()?;
+    let ext = match &submission {
+        Some(info) => info.validate()?,
+        None => "fb2".into(), // pre-inbox-format job
+    };
+    let input = dir.join(format!("original.{ext}"));
+    if present(&dir.join("payload"))? {
+        ensure!(submission.is_some() && !registered, "incomplete job");
+        publish(&dir.join("payload"), &input)?;
+    }
+    ensure!(
+        hash(&input, MAX_SOURCE)? == digest,
+        "retained original changed"
+    );
+    let mut marker = dir.join("registered");
+    let legacy = present(&dir.join("imported.uuid"))?;
+    if legacy {
+        ensure!(!present(&marker)?, "conflicting registrar responses");
+        marker = dir.join("imported.uuid");
+    }
+    let response = registered.then(|| text(&marker, 128)).transpose()?;
+    index.check_partial(digest, response.as_deref().map(str::trim))?;
+    if let Some(id) = index.lookup(digest) {
+        ensure!(
+            response.as_deref().map(str::trim) == Some(id),
+            "receipt conflict"
+        );
+        ensure!(
+            archive::verify_copy(config, id, digest)? == ext,
+            "receipt format conflict"
+        );
+        sync(&config.root.join("library"))?;
+        return Ok(true);
+    }
+    let book = if ext == "fb2" {
+        let book = dir.join("book.epub");
+        if !registered && !present(&book)? {
+            convert(config, &input, &book)?;
+            eprintln!("{digest}: ready {book:?}");
+        } else {
+            epub::validate(&book).context("invalid queued EPUB")?;
+        }
+        book
+    } else {
+        input
+    };
+    let destination = submission.as_ref().map_or("", |s| &s.destination);
+    let name = submission
+        .as_ref()
+        .map_or("original.fb2", |s| &s.original_name);
+    let format = target(&ext);
+    let intent = dir.join("registering");
+    if !registered {
+        let Some(registrar) = &config.registrar else {
+            return Ok(false);
+        };
+        let parent = native::resolve(&config.library, destination)?;
+        let stdout = dir.join("registrar.stdout");
+        remove(&stdout)?;
+        let mut command = Command::new(registrar);
+        command
+            .arg(&book)
+            .arg(digest)
+            .arg(destination)
+            .arg(name)
+            .arg(format)
+            .stdout(File::create_new(&stdout)?);
+        record(
+            dir,
+            "registering",
+            &format!("{digest}\n{parent}\n{}", hash(&book, worker::MAX_OUTPUT)?),
+        )?;
+        let child = match worker::spawn(&mut command) {
+            Ok(child) => child,
+            Err(err) => {
+                remove(&intent)?;
+                return Err(err);
+            }
+        };
+        let status = worker::wait(child, config.timeout)?;
+        if status.code() == Some(75) {
+            remove(&intent)?;
+            bail!("registrar confirmed no import; safe to retry");
+        }
+        ensure!(
+            status.success(),
+            "registrar: {status}; reconcile before retry"
+        );
+        let response = text(&stdout, 128)?;
+        let id = response.trim();
+        ensure!(
+            is_uuid(id),
+            "invalid registrar UUID; reconcile before retry"
+        );
+        // Only a successful exit promotes stdout to a durable response.
+        // This is not a receipt; every recovery must still verify Xochitl.
+        sync(&stdout)?;
+        publish(&stdout, &marker)?;
+    }
+    let response = text(&marker, 128)?;
+    let id = response.trim();
+    ensure!(is_uuid(id), "invalid registration UUID");
+    // Only a legacy or independently reconciled UUID can lack a saved
+    // intent. Never infer a new destination for a damaged modern response.
+    let parent = if !legacy || present(&intent)? {
+        let saved = text(&intent, 256).context("missing or invalid registration intent")?;
+        let fields: Vec<_> = saved.lines().collect();
+        match fields.as_slice() {
+            [source, parent, payload] => {
+                ensure!(
+                    *source == digest && *payload == hash(&book, worker::MAX_OUTPUT)?,
+                    "registration intent mismatch"
+                );
+                let resolved = native::resolve(&config.library, destination)?;
+                ensure!(
+                    *parent == native::MISSING || resolved == *parent,
+                    "destination changed"
+                );
+                Some(resolved)
+            }
+            [source] if legacy && *source == digest && submission.is_none() => None,
+            _ => bail!("invalid registration intent"),
+        }
+    } else if submission.is_some() {
+        Some(native::resolve(&config.library, destination)?)
+    } else {
+        None
+    };
+    native::verify(&config.library, id, &book, format, parent.as_deref())?;
+    index.commit(config, dir, id, digest, submission.as_ref())?;
+    eprintln!("{digest}: imported {id}");
+    Ok(true)
 }

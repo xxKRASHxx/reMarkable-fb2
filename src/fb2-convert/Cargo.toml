@@ -1,11 +1,11 @@
 [package]
-name = "converter"
+name = "fb2-convert"
 version = "0.0.0"
 edition = "2021"
 publish = false
 
 [[bin]]
-name = "converter"
+name = "fb2-convert"
 path = "main.rs"
 
 [dependencies]
