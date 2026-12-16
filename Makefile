@@ -1,4 +1,4 @@
-.PHONY: build test device dist package env run debug
+.PHONY: build test device notices test-notices dist package env run debug
 
 PKG ?= fb2d
 FB2 ?=
@@ -15,11 +15,16 @@ device:
 	scripts/dev.sh env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
 		cargo build --release --locked --target aarch64-unknown-linux-musl $(DEVICE_PACKAGES)
 
-dist: device
-	mkdir -p dist
+notices:
+	scripts/dev.sh bash scripts/notices.sh
+
+test-notices: notices
+	scripts/dev.sh bash scripts/test-notices.sh
+
+dist: device notices
 	scripts/dev.sh cp $(RELEASE)/fb2d $(RELEASE)/fb2-convert dist/
 
-package: device
+package: device notices
 	scripts/package.sh
 
 env:

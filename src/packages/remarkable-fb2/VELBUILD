@@ -8,7 +8,7 @@ category="reader"
 pkgdesc="Show FB2 books in the native reMarkable library"
 url="https://github.com/xxKRASHxx/reMarkable-fb2"
 arch="aarch64"
-license="LicenseRef-Unknown"
+license="MIT"
 # Only the Paper Pro virtual package on the tested four-part firmware build.
 depends="mount-utils rmpp remarkable-os>=3.27.1.0 remarkable-os<3.27.1.1"
 options="!check !fhs"
@@ -16,6 +16,9 @@ source="
 	fb2d
 	fb2-convert
 	fb2d.service
+	LICENSE
+	THIRD-PARTY-NOTICES.txt
+	COPYRIGHT-library.html
 "
 
 package() {
@@ -25,6 +28,10 @@ package() {
 		"$pkgdir"/home/root/.vellum/bin/fb2-convert
 	install -Dm644 "$srcdir"/fb2d.service \
 		"$pkgdir"/home/root/.vellum/share/remarkable-fb2/fb2d.service
+	for notice in LICENSE THIRD-PARTY-NOTICES.txt COPYRIGHT-library.html; do
+		install -Dm644 "$srcdir/$notice" \
+			"$pkgdir/home/root/.vellum/share/remarkable-fb2/$notice"
+	done
 }
 
 postinstall() {
@@ -57,6 +64,9 @@ predeinstall() {
 }
 
 sha512sums="
+SKIP
+SKIP
+SKIP
 SKIP
 SKIP
 SKIP

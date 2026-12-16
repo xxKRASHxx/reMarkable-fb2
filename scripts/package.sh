@@ -7,7 +7,8 @@ stage="$root/dist/remarkable-fb2"
 release=/var/tmp/remarkable-fb2/target/aarch64-unknown-linux-musl/release
 
 mkdir -p "$stage"
-cp "$recipe/VELBUILD" "$recipe/fb2d.service" "$stage/"
+cp "$recipe/VELBUILD" "$recipe/fb2d.service" "$root/dist/LICENSE" \
+	"$root/dist/THIRD-PARTY-NOTICES.txt" "$root/dist/COPYRIGHT-library.html" "$stage/"
 # Destinations are relative to the guest workdir, which is the repo root on both runtimes.
 "$root/scripts/dev.sh" cp "$release/fb2d" "$release/fb2-convert" dist/remarkable-fb2/
 

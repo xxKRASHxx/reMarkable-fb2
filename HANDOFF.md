@@ -63,8 +63,9 @@ handles EPUB and PDF. It refuses RMDOC because Librarian 0.4.0 uses
 `unzip -o` with an embedded UUID and could overwrite an existing book.
 Stock RMDOC web uploads are unaffected.
 The [packaged service](src/packages/remarkable-fb2/fb2d.service)
-has no registrar. It only queues books. `make package` stages the binaries
-and recipe; APK creation requires `vbuild` on the host.
+has no registrar. It only queues books. `make package` stages the binaries,
+service, [MIT license and third-party notices](docs/redistribution.md) with
+the recipe. APK creation requires `vbuild` on the host.
 
 **Recovery.** Look for `library/<uuid>.metadata` in the private root, not
 an ongoing `jobs/<hash>/` entry. FB2 also leaves a byte-identical `.fb2`

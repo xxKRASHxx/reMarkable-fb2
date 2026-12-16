@@ -96,7 +96,14 @@ and refuses to overwrite an existing output. `make device` cross-compiles
 both binaries for ARM64 Linux. `make dist` also copies them to `dist/fb2d`
 and `dist/fb2-convert` for the simulator. Repeat it after Rust changes.
 
-`make package` stages the binaries, service and recipe in
+`make package` stages the binaries, service, license, notices and recipe in
 `dist/remarkable-fb2/` and requires [vbuild](https://github.com/Eeems/vbuild)
 on the host to build the APK. The [packaged service](docs/simulator.md#inbox-and-job-state)
 has no registrar: it queues books without publishing them in **My files**.
+
+## License
+
+The project code is available under the [MIT License](LICENSE). Keep the
+license and both third-party notice files with the binaries. See the
+[redistribution review](docs/redistribution.md) for package contents and
+how to regenerate and test the notices.
