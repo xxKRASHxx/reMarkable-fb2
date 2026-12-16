@@ -36,7 +36,8 @@ done
 srcdir="$tmp/src"
 pkgdir="$tmp/pkg"
 mkdir "$srcdir"
-touch "$srcdir"/{fb2d,fb2-convert,sample.fb2,native-register.sh}
+touch "$srcdir"/{fb2d,fb2-convert,sample.fb2,sim-register.sh}
+cp scripts/native-register.sh scripts/native-folder.jq "$srcdir/"
 cp dist/LICENSE "$report" dist/COPYRIGHT-library.html "$recipe/fb2d.service" "$srcdir/"
 mapfile -t inputs < <(awk 'NF {print $1}' <<< "$source")
 mapfile -t sums < <(awk 'NF {print $1}' <<< "$sha512sums")
@@ -46,8 +47,13 @@ package
 
 cd "$pkgdir"
 printf '%s\n' home/root/.vellum/bin/{fb2d,fb2-convert} \
+	home/root/.vellum/share/remarkable-fb2/{native-register.sh,native-folder.jq} \
 	home/root/.vellum/share/remarkable-fb2/{fb2d.service,LICENSE,THIRD-PARTY-NOTICES.txt,COPYRIGHT-library.html} |
 	sort > "$tmp/payload"
+share=home/root/.vellum/share/remarkable-fb2
+test -x "$share/native-register.sh"
+grep -Fq -- "--registrar /$share/native-register.sh" "$share/fb2d.service"
+grep -Fq -- '--wait-for-registrar' "$share/fb2d.service"
 find . ! -type d -printf '%P\n' | sort > "$tmp/installed"
 diff -u "$tmp/payload" "$tmp/installed"
 awk -F/ '{print $NF}' "$tmp/payload" | sort | diff -u "$tmp/inputs" -

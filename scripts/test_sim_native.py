@@ -288,31 +288,48 @@ class Registrar(Scratch):
     def setUp(self):
         super().setUp()
         self.library.mkdir(parents=True)
-        native = self.home / "root/native"
-        native.mkdir()
-        (native / ".simulator").touch()
-        (native / "jq").symlink_to(shutil.which("jq"))
-        shutil.copy(SCRIPTS / "native-folder.jq", native)
-        self.script = native / "register"
+        vellum = self.home / "root/.vellum"
+        self.bin = vellum / "bin"
+        self.bin.mkdir(parents=True)
+        (self.bin / "jq").symlink_to(shutil.which("jq"))
+        share = vellum / "share/remarkable-fb2"
+        share.mkdir(parents=True)
+        shutil.copy(SCRIPTS / "native-folder.jq", share)
+        self.script = share / "native-register.sh"
         # Redirect only the test copy. No environment override in the real adapter.
-        marker = self.work / "marker"
-        marker.touch()
         script = (SCRIPTS / "native-register.sh").read_text()
         # No host sync or access to real broker pipes, even on a test failure.
-        script = script.replace("\nsync\n", "\n:\n").replace("/run/xovi-", str(self.work / "xovi-"))
+        script = script.replace("\n    sync\n", "\n    :\n").replace("/run/xovi-", str(self.work / "xovi-"))
+        (self.work / "probe").write_text(f"{uuid.uuid4()}\n")
         self.script.write_text(script.replace("/home/root", str(self.home / "root"))
-                               .replace("/run/native-import", str(marker)))
+                               .replace("/proc/sys/kernel/random/uuid", str(self.work / "probe")))
         self.job = self.private / "jobs" / BOOK
         self.job.mkdir(parents=True)
         self.book = self.job / "book.epub"
         self.book.write_bytes(b"epub bytes")
         self.books = self.entry("Books", "")
         self.fiction = self.entry("Fiction", self.books)
-        (self.job / "registering").write_text(f"{BOOK}\n{self.fiction}\nunused\n")
+        self.pin(self.fiction)
         self.id = self.entry("Book", self.fiction, "DocumentType")
         shutil.copyfile(self.book, self.library / f"{self.id}.epub")
         self.content = self.library / f"{self.id}.content"
         self.content.write_text('{"fileType":"epub"}')
+
+    def pin(self, parent):
+        digest = hashlib.sha256(self.book.read_bytes()).hexdigest()
+        (self.job / "registering").write_text(f"{BOOK}\n{parent}\n{digest}\n")
+
+    def fake_broker(self, body):
+        for name in ("xovi-mb", "xovi-mb-out"):
+            os.mkfifo(self.work / name)
+        for name, code in {
+            "systemctl": "echo 00000000000000000000000000000001",
+            "journalctl": "echo '[librarian]: Library resolved'",
+            "systemd-run": 'request=${!#}\necho "$request" >> calls\n' + body,
+        }.items():
+            path = self.bin / name
+            path.write_text("#!/bin/bash\nset -eu\n" + code + "\n")
+            path.chmod(0o755)
 
     def entry(self, name, parent, kind="CollectionType"):
         uid = str(uuid.uuid4())
@@ -320,9 +337,55 @@ class Registrar(Scratch):
             "visibleName": name, "parent": parent, "type": kind}))
         return uid
 
-    def register(self, destination, fmt="epub"):
-        return subprocess.run(["bash", self.script, self.book, BOOK, destination, "Book.fb2", fmt],
+    def invoke(self, *args):
+        return subprocess.run(["bash", self.script, *args], cwd=self.work,
+                              env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"},
                               capture_output=True, text=True, timeout=5)
+
+    def register(self, destination, fmt="epub"):
+        return self.invoke(self.book, BOOK, destination, "Book.fb2", fmt)
+
+    def test_late_broker_probe_and_missing_folder_uuid(self):
+        (self.library / f"{self.id}.epub").unlink()
+        self.assertEqual(self.invoke("--ready").returncode, 75)
+        self.assertEqual(self.register(self.fiction).returncode, 75)
+        self.fake_broker('echo "${request#lookupEntry:}"')
+        self.assertEqual(self.invoke("--ready").returncode, 0)
+        self.assertEqual(self.register(str(uuid.uuid4())).returncode, 75)
+        self.assertEqual(self.register("", "rmdoc").returncode, 75)
+        self.assertFalse((self.job / ".librarian").exists())
+        self.assertEqual((self.work / "calls").read_text(), "lookupEntry:" + (self.work / "probe").read_text())
+
+    def test_restart_during_probe_requires_fresh_readiness(self):
+        self.fake_broker('touch restarted; echo "${request#lookupEntry:}"')
+        (self.bin / "systemctl").write_text(
+            '#!/bin/bash\nif test -f restarted; then printf "%032d\\n" 2; else printf "%032d\\n" 1; fi\n')
+        self.assertEqual(self.invoke("--ready").returncode, 75)
+        self.assertEqual(self.invoke("--ready").returncode, 0)
+        self.assertFalse((self.job / ".librarian").exists())
+
+    def test_lost_broker_response_is_never_a_safe_retry(self):
+        (self.library / f"{self.id}.epub").unlink()
+        self.fake_broker("exit 75")
+        for _ in range(2):
+            self.assertNotIn(self.register("Books/Fiction").returncode, (0, 75))
+        staged = self.job / ".librarian/Book.epub"
+        self.assertEqual(staged.read_bytes(), self.book.read_bytes())
+        self.assertEqual((self.work / "calls").read_text(),
+                         f"importDocument:{staged},{self.fiction}\n")
+
+    def test_missing_path_requires_verified_folder_before_import(self):
+        (self.library / f"{self.id}.epub").unlink()
+        self.pin("missing")
+        self.fake_broker(f"echo {self.fiction}")
+        self.assertNotIn(self.register("Books/Absent").returncode, (0, 75))
+        self.assertEqual((self.work / "calls").read_text(), "ensureFolder:Books/Absent\n")
+
+    def test_intent_must_match_the_retained_payload(self):
+        self.book.write_bytes(b"changed")
+        self.fake_broker("exit 1")
+        self.assertNotIn(self.register(self.fiction).returncode, (0, 75))
+        self.assertFalse((self.work / "calls").exists())
 
     def test_existing_unique_match_by_uuid_or_path(self):
         for destination in (self.fiction, "Books/Fiction"):

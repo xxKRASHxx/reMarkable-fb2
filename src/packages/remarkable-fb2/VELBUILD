@@ -10,12 +10,14 @@ url="https://github.com/xxKRASHxx/reMarkable-fb2"
 arch="aarch64"
 license="MIT"
 # Only the Paper Pro virtual package on the tested four-part firmware build.
-depends="mount-utils rmpp remarkable-os>=3.27.1.0 remarkable-os<3.27.1.1"
+depends="mount-utils rmpp remarkable-os>=3.27.1.0 remarkable-os<3.27.1.1 librarian=0.4.0-r0 xovi=0.3.3-r3 xovi-extensions=19.0.1-r1 xovi-message-broker=19.0.1-r1 jq=1.8.1-r3"
 options="!check !fhs"
 source="
 	fb2d
 	fb2-convert
 	fb2d.service
+	native-register.sh
+	native-folder.jq
 	LICENSE
 	THIRD-PARTY-NOTICES.txt
 	COPYRIGHT-library.html
@@ -28,6 +30,10 @@ package() {
 		"$pkgdir"/home/root/.vellum/bin/fb2-convert
 	install -Dm644 "$srcdir"/fb2d.service \
 		"$pkgdir"/home/root/.vellum/share/remarkable-fb2/fb2d.service
+	install -Dm755 "$srcdir"/native-register.sh \
+		"$pkgdir"/home/root/.vellum/share/remarkable-fb2/native-register.sh
+	install -Dm644 "$srcdir"/native-folder.jq \
+		"$pkgdir"/home/root/.vellum/share/remarkable-fb2/native-folder.jq
 	for notice in LICENSE THIRD-PARTY-NOTICES.txt COPYRIGHT-library.html; do
 		install -Dm644 "$srcdir/$notice" \
 			"$pkgdir/home/root/.vellum/share/remarkable-fb2/$notice"
@@ -39,7 +45,8 @@ postinstall() {
 	cp /home/root/.vellum/share/remarkable-fb2/fb2d.service \
 		/etc/systemd/system/fb2d.service
 	systemctl daemon-reload
-	systemctl enable --now fb2d
+	systemctl enable fb2d
+	systemctl restart fb2d
 	/home/root/.vellum/bin/mount-restore
 }
 
@@ -64,6 +71,8 @@ predeinstall() {
 }
 
 sha512sums="
+SKIP
+SKIP
 SKIP
 SKIP
 SKIP

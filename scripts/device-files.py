@@ -219,8 +219,10 @@ def stage_native(home, *, reference_only=False):
                 shutil.copyfileobj(src, out)
     shutil.copyfile(target / "librarian-aarch64.so", extensions / "librarian-aarch64.so")
     shutil.copyfile(target / "jq-linux-arm64", native / "jq")
-    for name in ("native-guest.sh", "native-register.sh", "native-folder.jq"):
+    for name in ("native-guest.sh", "native-folder.jq"):
         shutil.copyfile(SCRIPTS / name, native / name)
+    shutil.copyfile(SCRIPTS / "native-register.sh", native / "librarian.sh")
+    shutil.copyfile(SCRIPTS / "sim-register.sh", native / "native-register.sh")
     (native / ".simulator").touch()
     if reference_only:
         (native / ".reference-only").touch()

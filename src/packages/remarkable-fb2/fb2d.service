@@ -1,12 +1,17 @@
 [Unit]
-Description=Convert private FB2 inbox to queued EPUBs
-After=home.mount
+Description=Import private FB2 inbox into My files through Librarian
+After=home.mount xochitl.service
 Wants=home.mount
 
 [Service]
 Type=simple
 UMask=0077
-ExecStart=/home/root/.vellum/bin/fb2d
+ExecStart=/home/root/.vellum/bin/fb2d \
+    --root /home/root/.local/share/remarkable-fb2 \
+    --library /home/root/.local/share/remarkable/xochitl \
+    --converter /home/root/.vellum/bin/fb2-convert \
+    --registrar /home/root/.vellum/share/remarkable-fb2/native-register.sh \
+    --wait-for-registrar
 Restart=on-failure
 RestartSec=5s
 KillMode=control-group

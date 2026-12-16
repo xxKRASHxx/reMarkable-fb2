@@ -115,7 +115,7 @@ def boot(serial, work, process, mode):
     while time.monotonic() < deadline:
         # Only the disposable extension demos need input during their long
         # setup. Never synthesize taps into a user's saved library.
-        if mode != "stock" and time.monotonic() > tap_at:
+        if mode not in ("stock", "vellum") and time.monotonic() > tap_at:
             with QMPClient(work / "qmp.sock", 5) as qmp:
                 qmp.execute("input-send-event", {"events": [
                     {"type": "abs", "data": {"axis": "x", "value": 26000}},
@@ -140,8 +140,12 @@ def boot(serial, work, process, mode):
         if sent:
             print(chunk.decode(errors="replace"), end="", flush=True)
         if not sent and re.search(rb"root@[\w.-]+:~# ", output):
-            print("Guest booted, starting web interface", flush=True)
-            serial.sendall(f"exec bash /home/.sim-web.sh {mode}\r".encode())
+            if mode == "vellum":
+                print("Guest booted, testing offline Vellum import", flush=True)
+                serial.sendall(b"exec bash /home/root/vellum-test/vellum-guest.sh\r")
+            else:
+                print("Guest booted, starting web interface", flush=True)
+                serial.sendall(f"exec bash /home/.sim-web.sh {mode}\r".encode())
             sent = True
         if b"WEB_FAILED" in output:
             break

@@ -2,7 +2,7 @@
 
 On 16 December 2026 a disposable **Paper Pro (Ferrari), 3.27.1.0** installed
 Librarian 0.4.0 and its dependencies from the stable Vellum index. Xochitl
-listed the reference EPUB in the requested subfolder with the UUID returned
+listed the converted EPUB in the requested subfolder with the UUID returned
 through the registrar. No firmware change is needed for
 [the compatibility check](https://github.com/xxKRASHxx/reMarkable-fb2/issues/1).
 
@@ -13,6 +13,25 @@ and [generates virtual packages](https://github.com/vellum-dev/vellum-cli/blob/v
 Paper Pro Move (`Chiappa`, `rmppmove`, also provides `rmppm`) doesn't provide
 `rmpp`. Neither do reMarkable 1, 2 or Paper Pure. ARM64 alone is insufficient.
 No physical device, other firmware build or other model passed this test.
+
+## Activating registration
+
+The [service](../src/packages/remarkable-fb2/fb2d.service) runs independently
+of Xochitl. It waits for the installed XOVI broker and Librarian before
+registering a [closed inbox submission](simulator.md#inbox-and-job-state).
+Installing extensions doesn't load them into a running Xochitl. In the
+disposable guest we run the Vellum-provided
+[`/home/root/xovi/start`](https://github.com/asivery/rm-xovi-extensions/blob/v19-23052026/xovi-setup/start).
+It restarts Xochitl and uses a temporary mount for the configuration, so
+activate XOVI again after a reboot. The package doesn't force a UI restart
+or override a user's choice to run stock Xochitl.
+
+If a converted book stays queued, check `journalctl -b -u fb2d` and run
+`/home/root/.vellum/share/remarkable-fb2/native-register.sh --ready`
+with no other broker client active. Status 75 means the probe couldn't
+confirm readiness. If `registering` already exists, follow the
+[recovery checks](simulator.md#private-library-and-recovery) before taking
+any action.
 
 ## Reproduce
 
@@ -40,16 +59,23 @@ empty-cache warning is expected before it switches to the local copy of the
 stable feed. Vellum detects `reMarkable Ferrari`, generates `rmpp-1.0.0-r0`
 and `remarkable-os-3.27.1.0-r0` (provides `/bin/sh`), then installs all six
 requested versions in one transaction. The test checks `vellum info -v` and
-simulates the local recipe's `depends` with apk. It uses links to the installed
-files and the existing simulator-only Xochitl override and registrar. The
-[packaged service](../src/packages/remarkable-fb2/fb2d.service) still queues
-books without a registrar. This test doesn't build or install our own APK.
+simulates the local recipe's `depends` with apk. The development image runs
+`package()` to stage the install tree. The guest copies that tree into
+`/home/root/.vellum` and starts the unmodified service from `/run/systemd/system`.
+This tests the packaged files, not APK creation or installation hooks.
+
+The guest delivers `SampleFB2.fb2` before XOVI starts and checks that
+conversion leaves no registration intent or error. After activating XOVI,
+it checks the original, receipt and EPUB link, restarts `fb2d` and submits
+the same bytes at root. Only after the duplicate check does it enable the
+stock web interface to verify the nested listing after an Xochitl restart.
+The test sends no taps.
 
 Expected: `Vellum smoke test passed; disposable guest stopped.` Each run gets
-new IDs. In one run, the receipt for `SampleEPUB.epub` and the stock
-`/documents/<parent>` listing both identified `a4ed8188-b5ec-48d5-96e3-359cd5a4160f`
-as an EPUB. Its `Parent` was `9bb38f98-1f1c-4a8f-9a27-5dc28f48d463` (Harbour)
-under `49238717-b911-4eea-978e-843b33780f28` (Vellum) at root. The
+new IDs. In one run, the receipt for `SampleFB2.fb2` and the stock
+`/documents/<parent>` listing both identified `84a4b46f-69cc-4b7e-aacd-bfe3b87bece5`
+as an EPUB. Its `Parent` was `dd933a53-d590-4beb-a0f7-5ebccbfc6dbf` (Harbour)
+under `dffcf136-7f25-469f-9506-2e91a9bfbdb2` (Vellum) at root. The
 [adapter](../scripts/native-register.sh) calls `ensureFolder:Vellum/Harbour`
 and `importDocument:<absolute path>,<Harbour UUID>` via the broker. It checks
 the returned UUID, unique matching bytes, metadata, type and parent before

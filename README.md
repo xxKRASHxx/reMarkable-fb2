@@ -1,8 +1,8 @@
 # remarkable-fb2
 
 Read a plain `.fb2` book in the built-in reMarkable reader. On the Paper Pro
-simulator (3.27.1.0), `fb2d` runs `fb2-convert` inside the guest. A
-simulator-only adapter registers the EPUB in **My files**. The daemon keeps
+simulator (3.27.1.0), `fb2d` runs `fb2-convert` and registers the EPUB
+in **My files** through Librarian. The daemon keeps
 the original in a [private library](docs/simulator.md#private-library-and-recovery)
 under the same UUID. Importing identical bytes again leaves the book, its
 folder and its notes alone.
@@ -96,10 +96,13 @@ and refuses to overwrite an existing output. `make device` cross-compiles
 both binaries for ARM64 Linux. `make dist` also copies them to `dist/fb2d`
 and `dist/fb2-convert` for the simulator. Repeat it after Rust changes.
 
-`make package` stages the binaries, service, license, notices and recipe in
+`make package` stages the binaries, service, registrar, folder resolver,
+license, notices and recipe in
 `dist/remarkable-fb2/` and requires [vbuild](https://github.com/Eeems/vbuild)
 on the host to build the APK. The [packaged service](docs/simulator.md#inbox-and-job-state)
-has no registrar: it queues books without publishing them in **My files**.
+imports closed inbox submissions without a web session. It waits for
+Xochitl to load the [Vellum extensions](docs/vellum.md); installing their
+files alone doesn't activate XOVI.
 
 ## License
 

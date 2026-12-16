@@ -10,16 +10,17 @@ the SPDX identifier `MIT`. Third-party components retain their own terms.
 
 - The [recipe](../src/packages/remarkable-fb2/VELBUILD) installs `fb2d` and
   `fb2-convert` under `/home/root/.vellum/bin/`. It installs `fb2d.service`,
+  the executable `native-register.sh`, its `native-folder.jq` resolver,
   `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `COPYRIGHT-library.html` under
   `/home/root/.vellum/share/remarkable-fb2/`. The service and installation
   hooks are project code. The binaries statically include third-party code.
 - Vellum supplies `mount-utils` separately for `mount-rw` and `mount-restore`.
   `rmpp` and `remarkable-os` are virtual packages for compatibility checks.
-  The OS supplies systemd and shell utilities. The [simulator's Vellum
-  packages](vellum.md#stable-package-index), including the GPL-licensed XOVI
-  and Librarian, are not part of this APK.
-- Exclude `device-files/`, test data, screenshots, guest images, the web and
-  registration adapters, XOVI, Librarian, jq and KOReader. The sample books
+  The OS supplies systemd and shell utilities. Vellum supplies
+  [XOVI, its extensions, the broker, Librarian and jq](vellum.md#stable-package-index)
+  as separate dependencies. Their binaries are not part of this APK.
+- Exclude `device-files/`, test data, screenshots, guest images, the web
+  adapter, `sim-register.sh`, simulator bootstrap and KOReader. The sample books
   are test/simulator inputs, not approved release assets. Do not distribute
   the checkout or all of `dist/` as a release archive.
 

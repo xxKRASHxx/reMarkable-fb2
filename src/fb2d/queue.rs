@@ -12,8 +12,15 @@ use std::time::Duration;
 
 const MAX_ATTEMPTS: u32 = 3;
 
+enum Job {
+    Archived,
+    Queued,
+    Waiting,
+}
+
 pub fn process(config: &Config, index: &mut Index) -> Result<bool> {
     let mut retry = false;
+    let mut waiting = false;
     for entry in fs::read_dir(config.root.join("jobs"))? {
         let entry = entry?;
         let dir = entry.path();
@@ -61,9 +68,10 @@ pub fn process(config: &Config, index: &mut Index) -> Result<bool> {
                 continue;
             }
         }
-        match run_job(config, index, &dir, digest, registered) {
-            Ok(true) => archive::retire(&config.root, &dir)?,
-            Ok(false) => remove(&error)?,
+        match run_job(config, index, &dir, digest, registered, waiting) {
+            Ok(Job::Archived) => archive::retire(&config.root, &dir)?,
+            Ok(Job::Queued) => remove(&error)?,
+            Ok(Job::Waiting) => waiting = true,
             Err(err) => {
                 attempts += 1;
                 eprintln!("{digest}: attempt {attempts}: {err:#}");
@@ -72,7 +80,26 @@ pub fn process(config: &Config, index: &mut Index) -> Result<bool> {
             }
         }
     }
-    Ok(retry)
+    Ok(retry || waiting)
+}
+
+// Probe at most once per pass while unavailable. Never cache a positive
+// result across registrations: Xochitl can restart between jobs.
+fn ready(config: &Config, waiting: bool) -> Result<bool> {
+    if waiting {
+        return Ok(false);
+    }
+    if !config.wait_for_registrar {
+        return Ok(true);
+    }
+    let mut probe = Command::new(config.registrar.as_ref().context("missing registrar")?);
+    probe.arg("--ready").stdout(Stdio::null());
+    let status = worker::wait(worker::spawn(&mut probe)?, config.timeout)?;
+    if status.code() == Some(75) {
+        return Ok(false);
+    }
+    ensure!(status.success(), "registrar readiness: {status}");
+    Ok(true)
 }
 
 fn convert(config: &Config, input: &Path, book: &Path) -> Result<()> {
@@ -102,7 +129,8 @@ fn run_job(
     dir: &Path,
     digest: &str,
     registered: bool,
-) -> Result<bool> {
+    waiting: bool,
+) -> Result<Job> {
     let submission = present(&dir.join("metadata.json"))?
         .then(|| Submission::load(dir))
         .transpose()?;
@@ -114,6 +142,13 @@ fn run_job(
     if present(&dir.join("payload"))? {
         ensure!(submission.is_some() && !registered, "incomplete job");
         publish(&dir.join("payload"), &input)?;
+    }
+    // Convert new arrivals even while offline, but don't rehash and inflate
+    // every queued book on each five-second poll. Recovery never needs IPC.
+    let epub = dir.join("book.epub");
+    let converting = !registered && ext == "fb2" && !present(&epub)?;
+    if !registered && !converting && !ready(config, waiting)? {
+        return Ok(Job::Waiting);
     }
     ensure!(
         hash(&input, MAX_SOURCE)? == digest,
@@ -137,17 +172,19 @@ fn run_job(
             "receipt format conflict"
         );
         sync(&config.root.join("library"))?;
-        return Ok(true);
+        return Ok(Job::Archived);
     }
     let book = if ext == "fb2" {
-        let book = dir.join("book.epub");
-        if !registered && !present(&book)? {
-            convert(config, &input, &book)?;
-            eprintln!("{digest}: ready {book:?}");
+        if converting {
+            convert(config, &input, &epub)?;
+            eprintln!("{digest}: ready {epub:?}");
+            if !ready(config, waiting)? {
+                return Ok(Job::Waiting);
+            }
         } else {
-            epub::validate(&book).context("invalid queued EPUB")?;
+            epub::validate(&epub).context("invalid queued EPUB")?;
         }
-        book
+        epub
     } else {
         input
     };
@@ -159,7 +196,7 @@ fn run_job(
     let intent = dir.join("registering");
     if !registered {
         let Some(registrar) = &config.registrar else {
-            return Ok(false);
+            return Ok(Job::Queued);
         };
         let parent = native::resolve(&config.library, destination)?;
         let stdout = dir.join("registrar.stdout");
@@ -236,5 +273,5 @@ fn run_job(
     native::verify(&config.library, id, &book, format, parent.as_deref())?;
     index.commit(config, dir, id, digest, submission.as_ref())?;
     eprintln!("{digest}: imported {id}");
-    Ok(true)
+    Ok(Job::Archived)
 }

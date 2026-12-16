@@ -74,7 +74,8 @@ or an uncertain replacement stays in place with its manifest record.
 Retirement changes only the old document's parent and drops its manifest
 record. It never deletes the old payload or resets the seed history.
 
-Run `python3 -B scripts/test_sim_native.py` for the 15 native host tests. The retirement
+Run `python3 -B scripts/test_sim_native.py` for the native host tests,
+including the installed registrar against a fake broker. The retirement
 tests build scratch ext4 images and simulate the boot-time registration.
 They don't open a saved disk. Install e2fsprogs and host jq, and prepare
 the [native assets and binaries](#reproduce) to run every test.
@@ -177,10 +178,14 @@ stem when safe for the broker, or a hash-based title.
 ### Inbox and job state
 
 The [packaged service](../src/packages/remarkable-fb2/fb2d.service) runs
-`fb2d` without a registrar. It converts and validates FB2, then leaves
-books queued. The native simulator adds `--registrar` to publish through
-Librarian. Neither service listens on the network. One daemon owns a
-private root at a time. `--once` scans and processes available work once.
+`fb2d` with the [Librarian registrar](../scripts/native-register.sh) and
+[folder resolver](../scripts/native-folder.jq) installed under
+`/home/root/.vellum/share/remarkable-fb2/`. It uses `/home/root/.vellum/bin/jq`.
+The [simulator wrapper](../scripts/sim-register.sh) supplies the demo assets
+and checks the simulator markers. A standalone `fb2d` without `--registrar`
+only converts, validates and queues. Neither service listens on the network.
+One daemon owns a private root at a time. `--once` scans and processes
+available work once.
 In normal service mode the daemon waits for renames into `inbox/`.
 
 The default root is `/home/root/.local/share/remarkable-fb2` (mode `0700`).
@@ -201,8 +206,8 @@ digits, hyphens or underscores. For example:
 lowercase folder UUID or a relative path for `destination`. Do not use an
 absolute path, empty path components, `.` or `..`. The adapter can request
 missing folders by path. Ambiguous names, a missing UUID, a trashed folder
-or a changed parent do not authorize importing at root. The simulator's
-broker also rejects paths over 512 characters and delimiters such as
+or a changed parent do not authorize importing at root. The registrar
+rejects paths over 512 characters and broker delimiters such as
 commas, colons, backslashes and angle brackets.
 
 Sync both files and their directory, rename the whole directory to
@@ -215,8 +220,8 @@ formats, empty files and inputs over 64 MiB go to `rejected/`.
 `jobs/<source-sha256>/` contains active or unresolved work. The daemon
 deduplicates by **source bytes**, across filenames and sources. It converts
 only FB2 (`original.fb2` → validated `book.epub`). EPUB, PDF and RMDOC pass
-through unchanged. The simulator registrar **refuses RMDOC** before calling
-Librarian: 0.4.0 uses `unzip -o` with the archive's embedded UUID, which
+through unchanged. The registrar **refuses RMDOC** before requesting an
+import: Librarian 0.4.0 uses `unzip -o` with the archive's embedded UUID, which
 can overwrite existing books and notes. The job stays private. RMDOC web
 uploads still use the stock handler. Worker output is limited to 128 MiB per file; the default
 `--timeout-secs` is 120 per worker.
@@ -231,7 +236,16 @@ FB2 imports also keep the exact original as `<uuid>.fb2` and a symlink
 `<uuid>.epub` to `../../remarkable/xochitl/<uuid>.epub`. Native pass-through
 books need only the receipt. Never write through the link.
 
-The daemon records `registering` before calling one registrar with the
+The installed unit uses `--wait-for-registrar`. Before recording intent,
+`fb2d` runs the registrar's read-only `--ready` probe. It checks the broker
+FIFOs, the current Xochitl invocation's `Library resolved` journal entry
+and a fresh UUID echo from Librarian's `lookupEntry`. Exit 75 here leaves
+the converted book queued and schedules another check in five seconds,
+without spending a job attempt. No probe runs for an uncertain import.
+The daemon stays running when Xochitl restarts. Only use this option with
+registrars that implement the probe.
+
+The daemon records `registering` before calling the registrar with the
 absolute book path, lowercase source SHA-256, destination, original filename
 and lowercase target format without a dot. It expects one lowercase UUID
 on stdout and exit status zero. It then checks the unique native payload,
@@ -247,8 +261,10 @@ the receipt by atomic rename. Only then can it remove the job.
   the right type and UUID. Unknown historical provenance stays `null`.
   Unverifiable jobs keep their files and never trigger another registration.
 - Check `error.txt` for the attempt count and last failure. Conversion
-  errors get up to three attempts. Registrar exit 75 confirms **no import**
-  and permits retry. A timeout, lost reply or malformed UUID is ambiguous.
+  errors get up to three attempts. During registration, exit 75 confirms
+  **no import** and permits a bounded retry. The adapter keeps `.librarian/`
+  with the job before requesting a folder or document. A timeout, lost
+  reply or malformed UUID after a write request is ambiguous.
   If `registering` remains without `registered` or a verified legacy UUID,
   stop the daemon and compare `registrar.stdout`, the retained payload,
   native metadata and parent. Never clear intent, rerun the registrar or

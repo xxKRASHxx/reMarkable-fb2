@@ -220,6 +220,100 @@ fn startup_recovers_claim_deduplicates_then_imports_once() {
 }
 
 #[test]
+fn late_registrar_waits_without_intent_or_exhausting_retries() {
+    let f = Fixture::new();
+    f.script(
+        "register",
+        &format!(
+            r#"
+            if [ "$#" = 1 ] && [ "$1" = --ready ]; then
+                test ! -e jobs/{HASH}/registering
+                echo probe >> probes
+                test -f online || exit 75
+                exit 0
+            fi
+            test "$#" = 5 && test "$3" = "{BOOKS}"
+            test -f jobs/{HASH}/registering
+            echo import >> calls
+            cp "$1" native/{UUID}.epub
+            echo '{{"type":"DocumentType","parent":"{BOOKS}"}}' > native/{UUID}.metadata
+            echo '{{"fileType":"epub"}}' > native/{UUID}.content
+            echo {UUID}
+            "#
+        ),
+    );
+    fs::remove_dir(f.path("native")).unwrap();
+    f.submission("one", "book.fb2", "local", BOOKS, b"abc");
+    let run = || {
+        let result = f
+            .command()
+            .args(["--once", "--wait-for-registrar"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+    };
+    for _ in 0..4 {
+        run();
+        assert!(f.job("book.epub").exists());
+        assert!(!f.job("registering").exists());
+        assert!(!f.job("error.txt").exists());
+        assert!(!f.path("calls").exists());
+    }
+    fs::create_dir(f.path("native")).unwrap();
+    fs::write(
+        f.path(&format!("native/{BOOKS}.metadata")),
+        r#"{"type":"CollectionType","parent":"","visibleName":"Books"}"#,
+    )
+    .unwrap();
+    File::create(f.path("online")).unwrap();
+    run();
+    assert_eq!(f.receipt()["sha256"], HASH);
+    assert_eq!(fs::read_to_string(f.path("calls")).unwrap(), "import\n");
+    assert_eq!(
+        fs::read_to_string(f.path("probes"))
+            .unwrap()
+            .lines()
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn lost_reply_after_native_write_never_repeats_on_restart() {
+    let f = Fixture::new();
+    f.script(
+        "register",
+        &format!(
+            r#"
+            if [ "$1" = --ready ]; then echo probe >> calls; exit 0; fi
+            echo import >> calls
+            cp "$1" native/{UUID}.epub
+            echo '{{"type":"DocumentType","parent":""}}' > native/{UUID}.metadata
+            echo '{{"fileType":"epub"}}' > native/{UUID}.content
+            exit 1
+            "#
+        ),
+    );
+    for name in ["first.fb2", "duplicate.fb2"] {
+        f.publish(name);
+        let status = f
+            .command()
+            .args(["--once", "--wait-for-registrar"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(f.job("registering").exists());
+        assert!(!f.job("registered").exists());
+        assert!(!f.private("metadata").exists());
+        assert_eq!(fs::read(f.native("epub")).unwrap(), REFERENCE);
+    }
+    assert_eq!(
+        fs::read_to_string(f.path("calls")).unwrap(),
+        "probe\nimport\n"
+    );
+}
+
+#[test]
 fn interrupted_registration_never_replays_without_reconciliation() {
     let f = Fixture::new();
     f.script(

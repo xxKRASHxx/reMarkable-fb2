@@ -24,6 +24,7 @@ struct Config {
     deleted: Option<(String, String)>,
     converter: PathBuf,
     registrar: Option<PathBuf>,
+    wait_for_registrar: bool,
     timeout: Duration,
     once: bool,
 }
@@ -37,6 +38,7 @@ impl Config {
             deleted: None,
             converter: env::current_exe()?.with_file_name("fb2-convert"),
             registrar: None,
+            wait_for_registrar: false,
             timeout: Duration::from_secs(120),
             once: false,
         };
@@ -58,13 +60,15 @@ impl Config {
                 }
                 Some("--converter") => config.converter = value()?.into(),
                 Some("--registrar") => config.registrar = Some(value()?.into()),
+                Some("--wait-for-registrar") => config.wait_for_registrar = true,
                 Some("--timeout-secs") => {
                     config.timeout = Duration::from_secs(value()?.to_string_lossy().parse()?);
                     ensure!(!config.timeout.is_zero(), "timeout must be positive");
                 }
                 Some("--once") => config.once = true,
                 Some("--help" | "-h") => {
-                    println!("fb2d [--root PATH] [--library PATH] [--converter PATH] [--registrar PATH] [--timeout-secs N] [--once] [--import-drive PATH | --confirm-deleted UUID SHA256]\n\
+                    println!("fb2d [--root PATH] [--library PATH] [--converter PATH] [--registrar PATH [--wait-for-registrar]] [--timeout-secs N] [--once] [--import-drive PATH | --confirm-deleted UUID SHA256]\n\
+                              --wait-for-registrar probes PATH --ready before recording registration intent.\n\
                               --import-drive scans PATH/Import once, leaving the drive untouched.\n\
                               --confirm-deleted permanently removes the private copy. Use only after independently confirming permanent native deletion.");
                     std::process::exit(0);
@@ -75,6 +79,10 @@ impl Config {
         ensure!(
             config.deleted.is_none() || config.drive.is_none(),
             "choose one operation"
+        );
+        ensure!(
+            !config.wait_for_registrar || config.registrar.is_some(),
+            "--wait-for-registrar requires --registrar"
         );
         Ok(config)
     }

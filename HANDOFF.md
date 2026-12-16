@@ -58,14 +58,16 @@ source SHA-256. It runs [fb2-convert](src/fb2-convert/main.rs) (`fb2epub`
 already mounted `Import/` tree once with `--import-drive PATH`. See the
 [browser-free test](docs/simulator.md#read-only-drive-import).
 
-**Registration.** The simulator's [Librarian adapter](scripts/native-register.sh)
+**Registration.** The [Librarian adapter](scripts/native-register.sh)
 handles EPUB and PDF. It refuses RMDOC because Librarian 0.4.0 uses
 `unzip -o` with an embedded UUID and could overwrite an existing book.
 Stock RMDOC web uploads are unaffected.
 The [packaged service](src/packages/remarkable-fb2/fb2d.service)
-has no registrar. It only queues books. `make package` stages the binaries,
-service, [MIT license and third-party notices](docs/redistribution.md) with
-the recipe. APK creation requires `vbuild` on the host.
+waits for Xochitl and Librarian before starting a registration. See
+[Vellum activation and testing](docs/vellum.md). `make package` stages the
+binaries, registrar, folder resolver, service, [MIT license and third-party
+notices](docs/redistribution.md) with the recipe. APK creation requires `vbuild`
+on the host.
 
 **Recovery.** Look for `library/<uuid>.metadata` in the private root, not
 an ongoing `jobs/<hash>/` entry. FB2 also leaves a byte-identical `.fb2`
@@ -96,18 +98,20 @@ This tests Xochitl, not physical USB networking.
 
 - [Vellum dependency check](docs/vellum.md): `python3 -B scripts/smoke-vellum.py`
   installed the stable packages including Librarian 0.4.0-r0 on a fresh
-  Paper Pro 3.27.1.0. The EPUB receipt and Xochitl listing agreed on the UUID
-  in `Vellum/Harbour`. This used the simulator registrar, not our own APK.
-- All 33 Rust tests passed, and both ARM64 musl binaries built. Coverage
+  Paper Pro 3.27.1.0. The staged service converted FB2 before broker
+  startup and imported it without the web interface. After a duplicate and
+  restart, the receipt and Xochitl listing agreed on the UUID in
+  `Vellum/Harbour`. This tested `package()` output, not APK installation.
+- All 35 Rust tests passed, and both ARM64 musl binaries built. Coverage
   includes Cyrillic UTF-8 and Windows-1251, chapter targets, notes, covers,
   1,024 illustrations, malformed files, duplicate sources, drive removal,
   interrupted jobs, migration and explicit cleanup. Registration and
   lifecycle unit tests use a mock library.
 - All 16 Python web tests passed. The Node web adapter check also passed
   when run separately with `node scripts/test_web_import.js`.
-- All 15 native simulator host tests passed, including deferred retirement
-  on scratch ext4 images, backup failure, annotation protection and deleted
-  samples. No saved simulator disk was used.
+- All 20 native host tests passed, including broker failures, restarts,
+  deferred retirement on scratch ext4 images, backup failure, annotation
+  protection and deleted samples. No saved simulator disk was used.
 - [Web-off drive check](docs/simulator.md#read-only-drive-import): a disposable
   Paper Pro booted from a scratch install with both USB interfaces reporting
   `NO-CARRIER`. Two scans of a simulated drive created `Offline/Fiction/Test`

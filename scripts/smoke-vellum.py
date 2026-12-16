@@ -1,4 +1,4 @@
-"""Install signed Vellum packages in a disposable Paper Pro and check one EPUB."""
+"""Run the packaged service in a disposable Paper Pro before enabling the web UI."""
 
 import hashlib
 import json
@@ -52,28 +52,29 @@ def fetch(directory):
 
 
 def stage(home):
-    native = home / "root/native"
-    native.mkdir(parents=True)
-    shutil.copyfile(ROOT / "src/packages/remarkable-fb2/VELBUILD", native / "VELBUILD")
-    for marker in (".simulator", ".disposable", ".fb2-enabled"):
-        (native / marker).touch()
-    for source, name in [
-        ("scripts/vellum-guest.sh", "native-guest.sh"),
-        ("scripts/native-guest.sh", "start.sh"),
-        ("scripts/native-register.sh", "native-register.sh"),
-        ("scripts/native-folder.jq", "native-folder.jq"),
-        ("dist/fb2d", "fb2d"),
-        ("dist/fb2-convert", "fb2-convert"),
+    test = home / "root/vellum-test"
+    test.mkdir(parents=True)
+    (test / ".disposable").touch()
+    for source in [
+        "src/packages/remarkable-fb2/VELBUILD", "src/packages/remarkable-fb2/fb2d.service",
+        "scripts/vellum-guest.sh", "scripts/native-register.sh", "scripts/native-folder.jq",
+        "dist/fb2d", "dist/fb2-convert", "dist/LICENSE", "dist/THIRD-PARTY-NOTICES.txt",
+        "dist/COPYRIGHT-library.html",
     ]:
-        shutil.copyfile(ROOT / source, native / name)
-        (native / name).chmod(0o755)
+        shutil.copyfile(ROOT / source, test / Path(source).name)
+    # Firmware doesn't ship install(1). Build the file tree in the same Linux
+    # environment as make test-notices, without running lifecycle hooks.
+    build = home.parent / "package.sh"
+    build.write_text('set -eu\ncd "${0%/*}/home/root/vellum-test"\n'
+                     '. ./VELBUILD\nsrcdir=$PWD\npkgdir=$PWD/pkg\npackage\n')
+    subprocess.run([ROOT / "scripts/dev.sh", "bash", build.relative_to(ROOT)], cwd=ROOT, check=True)
     private = home / "root/.local/share/remarkable-fb2"
     for name in ("staging", "inbox"):
         (private / name).mkdir(parents=True)
-    digest = FILES["stage_seed"](home, ROOT / "device-files/SampleEPUB.epub",
-                                 Path("Vellum/Harbour/SampleEPUB.epub"), set())
-    (native / "sample.sha256").write_text(digest + "\n")
-    fetch(native)
+    digest = FILES["stage_seed"](home, ROOT / "device-files/SampleFB2.fb2",
+                                 Path("Vellum/Harbour/SampleFB2.fb2"), set())
+    (test / "sample.sha256").write_text(digest + "\n")
+    fetch(test)
 
 
 def verify(work, relay):
@@ -82,7 +83,7 @@ def verify(work, relay):
     log = (work / "console.log").read_text(errors="replace")
     receipt, = re.findall(rf"Receipt: ({WEB['FOLDER_ID']})\b", log)
     parent = ""
-    for name in ("Vellum", "Harbour", "SampleEPUB"):
+    for name in ("Vellum", "Harbour", "SampleFB2"):
         request = f"GET /documents/{parent} HTTP/1.1\r\nHost: 10.11.99.1\r\nConnection: close\r\n\r\n"
         status, _, body = relay.exchange(request.encode())
         if status != 200:
@@ -111,8 +112,7 @@ def main():
         command[command.index("-display") + 1] = "none"
         with socket.socket(socket.AF_UNIX) as serial, subprocess.Popen(command) as process:
             try:
-                if not WEB["boot"](serial, work, process, "native"):
-                    raise RuntimeError("FB2 inbox unavailable")
+                WEB["boot"](serial, work, process, "vellum")
                 verify(work, WEB["Relay"](serial))
             finally:
                 process.terminate()
