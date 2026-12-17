@@ -14,8 +14,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import UUID
 
-
-SCRIPTS = Path(__file__).resolve().parent
+from . import ROOT
 
 
 def create_folders(work):
@@ -57,7 +56,7 @@ def check(port, epub=None):
         return {d["ID"]: (d["VisibleName"], d.get("fileType")) for d in docs}
 
     def begin(conn, parent, title):
-        sample = (SCRIPTS.parent / "device-files/SampleFB2.fb2").read_bytes()
+        sample = (ROOT / "device-files/SampleFB2.fb2").read_bytes()
         book = sample.replace(b"The Tide Post", title.encode())
         body = (f'--smoke\r\nContent-Disposition: form-data; name="file"; filename="{title}.Fb2"\r\n'
                 'Content-Type: application/octet-stream\r\n\r\n').encode() + book + b"\r\n--smoke--\r\n"
@@ -125,7 +124,7 @@ def timeout(*_):
     raise TimeoutError("Disposable smoke test exceeded four minutes")
 
 
-if __name__ == "__main__":
+def main():
     if not __debug__:
         sys.exit("Run without -O: this smoke test uses assertions")
     parser = argparse.ArgumentParser(description=__doc__)
@@ -133,7 +132,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     signal.signal(signal.SIGALRM, timeout)
     work = None
-    with subprocess.Popen([sys.executable, "-u", SCRIPTS / "sim-native.py", "--headless"],
+    with subprocess.Popen([sys.executable, "-B", "-u", "-m", "scripts.sim", "native", "--headless"],
                           env={**os.environ, "REMARKABLE_FB2_WEB_PORT": ""},
                           stdout=subprocess.PIPE, text=True) as proc:
         signal.alarm(240)
@@ -143,6 +142,8 @@ if __name__ == "__main__":
                 if line.startswith("Temporary guest: "):
                     work = Path(line.split(": ", 1)[1].strip())
                 if line.startswith("Stock web interface ready: "):
+                    if work is None:
+                        raise RuntimeError("Native launcher did not identify a disposable guest")
                     create_folders(work)
                     check(urlsplit(line.split()[-1]).port, args.epub)
                     break
@@ -153,9 +154,15 @@ if __name__ == "__main__":
             if proc.poll() is None:
                 if work and (work / "qmp.sock").exists():
                     qmp = work.parent / "eink-emulator/scripts/eink-qmp.py"
-                    subprocess.run([sys.executable, qmp, "--socket", work / "qmp.sock", "quit"],
+                    subprocess.run([sys.executable, "-B", qmp, "--socket", work / "qmp.sock", "quit"],
                                    timeout=10, check=True)
                 else:
                     proc.send_signal(signal.SIGINT)
-            assert proc.wait(timeout=20) == 0
+            proc.wait(timeout=20)
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args)
     print("Web smoke test passed; disposable guest stopped.")
+
+
+if __name__ == "__main__":
+    main()

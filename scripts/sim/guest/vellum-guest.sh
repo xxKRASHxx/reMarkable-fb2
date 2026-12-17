@@ -1,7 +1,11 @@
 #!/bin/bash
-# Only staged in smoke-vellum.py's fresh Paper Pro home.
+# Only staged in scripts.sim.smoke_vellum's fresh Paper Pro home.
 set -Eeuo pipefail
-trap 'line=$LINENO; journalctl -b -u fb2d --no-pager || :; echo "WEB_FAILED Vellum check at line $line"' ERR
+failed() {
+    journalctl -b -u fb2d --no-pager || :
+    echo "WEB_FAILED Vellum check at line $1"
+}
+trap 'failed "$LINENO"' ERR
 cd /home/root/vellum-test
 test "$0" = /home/root/vellum-test/vellum-guest.sh
 test "$HOME" = /home/root
@@ -32,7 +36,7 @@ echo 1 > /proc/sys/kernel/printk
 
 absent() {
     local path
-    for path; do [[ ! -e $path && ! -L $path ]]; done
+    for path; do [[ ! -e $path && ! -L $path ]] || return 1; done
 }
 
 offline() {
@@ -51,25 +55,34 @@ digest() {
     sha256sum "$1" | cut -d' ' -f1
 }
 
+check_inputs() {
+    local file version_re='^remarkable-fb2-[0-9][0-9a-z._]*-r[0-9]+$'
+    absent vellum-{dev,release}.rsa "$keys"/vellum-{dev,release}.rsa
+    for file in candidate artifacts.sha256 base.apk upgrade.apk SampleFB2.fb2 sample.sha256; do
+        [[ -f $file && ! -L $file && -s $file ]] || return 1
+    done
+    # Treat the host's build identities as data, never source them as shell code.
+    read -r base_version upgrade_version public < candidate
+    [[ $base_version =~ $version_re && $upgrade_version =~ $version_re ]] || return 1
+    [[ $public == vellum-dev.rsa.pub || $public == vellum-release.rsa.pub ]] || return 1
+    [[ -f $public && ! -L $public && -s $public ]] || return 1
+    # Compare the exact allowlist before passing a checksum file to sha256sum.
+    sha256sum base.apk upgrade.apk "$public" > observed.sha256
+    cmp artifacts.sha256 observed.sha256
+    cat observed.sha256
+    awk '
+        NR == 1 { if ($0 != "-----BEGIN PUBLIC KEY-----") exit 1; next }
+        done { exit 1 }
+        /^-----END PUBLIC KEY-----$/ { done=1; next }
+        !/^[A-Za-z0-9+\/=]+$/ { exit 1 }
+        END { if (!done || NR < 3) exit 1 }
+    ' "$public"
+    hash=$(cat sample.sha256)
+    test "$hash" = "$(digest SampleFB2.fb2)"
+}
+
 offline
-absent vellum-dev.rsa "$keys/vellum-dev.rsa"
-for file in artifacts.sha256 base.apk upgrade.apk vellum-dev.rsa.pub SampleFB2.fb2; do
-    [[ -f $file && ! -L $file && -s $file ]]
-done
-sha256sum -c artifacts.sha256
-# A truncated manifest must not silently drop one of the three checks.
-sha256sum base.apk upgrade.apk vellum-dev.rsa.pub > observed.sha256
-cmp artifacts.sha256 observed.sha256
-cat observed.sha256
-awk '
-    NR == 1 { if ($0 != "-----BEGIN PUBLIC KEY-----") exit 1; next }
-    done { exit 1 }
-    /^-----END PUBLIC KEY-----$/ { done=1; next }
-    !/^[A-Za-z0-9+\/=]+$/ { exit 1 }
-    END { if (!done || NR < 3) exit 1 }
-' vellum-dev.rsa.pub
-hash=$(cat sample.sha256)
-[[ $hash == "$(digest SampleFB2.fb2)" ]]
+check_inputs
 export PATH="$vellum_root/bin:$PATH"
 
 reject() {
@@ -119,12 +132,12 @@ bootstrap() {
     # Only the release and guest-generated keys are trusted so far.
     reject 'base.apk: UNTRUSTED signature' vellum add --no-progress "$PWD/base.apk"
     test "$(vellum info -v)" = "$(cat installed)"
-    absent "$unit" "$root" "$keys/vellum-dev.rsa.pub" "${owned[@]}"
-    cp vellum-dev.rsa.pub "$keys/"
+    absent "$unit" "$root" "$keys/$public" "${owned[@]}"
+    cp "$public" "$keys/"
     vellum verify base.apk upgrade.apk
 
     mkdir -p "$probe"/{lib/apk/db,etc/apk/keys}
-    cp vellum-dev.rsa.pub "$probe/etc/apk/keys/"
+    cp "$public" "$probe/etc/apk/keys/"
     : > "$probe/etc/apk/repositories"
     for package in base.apk upgrade.apk; do
         solve rmpp 3.27.1.0 "$package"
@@ -142,12 +155,26 @@ mount_state() {
     awk '$2 == "/" || $2 == "/etc" { split($4, options, ","); print $2, $3, options[1] }' /proc/mounts
 }
 
+wait_for_overlay() {
+    # The next mount-rw needs exclusive access to /etc. Wait for readers
+    # between transactions, never retry a failed install or re-enable.
+    local readers i
+    for ((i=0; i<15; i++)); do
+        readers=$( { ls -ld /proc/[0-9]*/{cwd,fd/*} 2>/dev/null || :; } |
+            awk '/ -> \/etc(\/|$)/')
+        if [[ -z $readers ]]; then return; fi
+        echo "Waiting for /etc: $readers"
+        sleep 1
+    done
+    return 1
+}
+
 logged() {
     journalctl -b --no-pager "_SYSTEMD_INVOCATION_ID=$invocation" | grep -F "$1" >/dev/null
 }
 
 running() {
-    local package=$1 version=remarkable-fb2-0.1.0_alpha-$2 i path owners
+    local package=$1 version=$2 i path owners
     offline
     test "$(mount_state)" = "$(cat mounts)"
     # On resume, require a new auto-started watcher before invoking Vellum.
@@ -172,7 +199,8 @@ running() {
     [[ /proc/$pid/exe -ef $daemon && $(readlink "/proc/$pid/exe") == "$daemon" ]]
     printf '%s\0' "$daemon" "${args[@]}" > expected.cmdline
     cmp expected.cmdline "/proc/$pid/cmdline"
-    cmp vellum-dev.rsa.pub "$keys/vellum-dev.rsa.pub"
+    [[ -f $keys/$public && ! -L $keys/$public ]]
+    cmp "$public" "$keys/$public"
     test "$(vellum info -v | grep '^remarkable-fb2-')" = "$version"
     owners=$(vellum info --who-owns "${owned[@]}")
     for path in "${owned[@]}"; do
@@ -327,7 +355,7 @@ if [[ $# == 0 ]]; then
     mount_state > mounts
     test -s mounts
     vellum add --no-progress "$PWD/base.apk"
-    running base.apk r0
+    running base.apk "$base_version"
     shopt -s nullglob
     mkdir "$root/staging/sample"
     cp SampleFB2.fb2 "$root/staging/sample/payload"
@@ -376,7 +404,7 @@ if [[ $# == 0 ]]; then
     preserved
     sha256sum -c before-scan.sha256 >/dev/null
     printf '%s\n' "$boot_id" "$uuid" "$ink" "$uncertain" > boot.id
-    sha256sum boot.id mounts installed artifacts.sha256 SampleFB2.fb2 DriveBook.fb2 \
+    sha256sum boot.id mounts installed candidate artifacts.sha256 sample.sha256 SampleFB2.fb2 DriveBook.fb2 \
         sample.chain queued.sha256 native.sha256 private.sha256 > resume.sha256
     echo "VELLUM_REBOOT $boot_id"
     sync
@@ -392,7 +420,7 @@ uuid=${state[1]}
 ink=${state[2]}
 uncertain=${state[3]}
 drive_hash=$(digest DriveBook.fb2)
-running base.apk r0
+running base.apk "$base_version"
 preserved
 echo "VELLUM_RESUMED $boot_id"
 register "$drive_hash" DriveBook.fb2 usb-drive
@@ -409,8 +437,9 @@ echo "Drive receipt: $drive_uuid"
 # Adding a newer local APK invokes apk's upgrade transaction and hooks.
 previous=$invocation
 sha256sum -c artifacts.sha256
+wait_for_overlay
 vellum add --no-progress "$PWD/upgrade.apk"
-running upgrade.apk r1
+running upgrade.apk "$upgrade_version"
 test "$invocation" != "$previous"
 preserved
 
@@ -434,6 +463,7 @@ duplicate "$drive_uuid" "$drive_path"
 
 # Model an OS replacement: /home survives but the installed system unit,
 # enablement and Vellum marker are gone. Test both recovery and a repeat call.
+wait_for_overlay
 mount-rw
 systemctl disable --now fb2d
 test -f "$unit"
@@ -445,12 +475,13 @@ preserved
 for pass in 1 2; do
     previous=$invocation
     echo "Vellum re-enable $pass"
+    wait_for_overlay
     vellum reenable > reenable.log 2>&1
     cat reenable.log
     # Vellum 0.3.3 can return success after a failed hook.
     if grep -q 'warning:' reenable.log; then false; fi
     test "$(vellum reenable status)" = ok
-    running upgrade.apk r1
+    running upgrade.apk "$upgrade_version"
     test "$invocation" != "$previous"
     preserved
 done
@@ -463,12 +494,14 @@ removed() {
     absent "$unit" /etc/systemd/system/multi-user.target.wants/fb2d.service "${owned[@]}"
 }
 
+wait_for_overlay
 vellum del remarkable-fb2
 removed
 preserved
 sha256sum -c artifacts.sha256
+wait_for_overlay
 vellum add --no-progress "$PWD/upgrade.apk"
-running upgrade.apk r1
+running upgrade.apk "$upgrade_version"
 preserved
 
 # Alongside the real EPUB link, include links to native ink, the whole
@@ -476,6 +509,7 @@ preserved
 ln -s "$ink" "$root/library/redirected.epub"
 ln -s "$library" "$root/staging/native"
 ln -s "$library/missing.epub" "$root/library/dangling.epub"
+wait_for_overlay
 vellum purge remarkable-fb2
 removed
 absent "$root" "$library/missing.epub"

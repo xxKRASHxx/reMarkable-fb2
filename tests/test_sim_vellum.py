@@ -3,14 +3,14 @@
 import hashlib
 import json
 from pathlib import Path
-import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
+from scripts.sim import files, smoke_vellum, web
 
-SMOKE = runpy.run_path(str(Path(__file__).with_name("smoke-vellum.py")))
-WEB = SMOKE["WEB"]
+
 BOOK = "84a4b46f-69cc-4b7e-aacd-bfe3b87bece5"
 FOLDER = "dffcf136-7f25-469f-9506-2e91a9bfbdb2"
 HARBOUR = "dd933a53-d590-4beb-a0f7-5ebccbfc6dbf"
@@ -64,9 +64,8 @@ class Staging(TemporaryGuest):
             for p in (self.candidate, self.key)))
 
     def stage(self):
-        stage = SMOKE["stage"]
-        with patch.dict(stage.__globals__, fetch=Mock()):
-            stage(self.home, self.artifacts)
+        with patch.object(smoke_vellum, "fetch"):
+            smoke_vellum.stage(self.home, self.artifacts)
 
     def test_stage_only_expected_inputs(self):
         (self.candidate.parent / "remarkable-fb2-old-r0.apk").write_text("stale")
@@ -74,15 +73,71 @@ class Staging(TemporaryGuest):
         test = self.home / "root/vellum-test"
         self.assertEqual({p.name for p in test.iterdir()}, {
             ".disposable", "vellum-guest.sh", "base.apk", "upgrade.apk", "vellum-dev.rsa.pub",
-            "SampleFB2.fb2", "sample.sha256", "artifacts.sha256",
+            "SampleFB2.fb2", "sample.sha256", "artifacts.sha256", "candidate",
         })
         self.assertEqual((test / "artifacts.sha256").read_text(), "".join(
             f"{hashlib.sha256((self.artifacts / name).read_bytes()).hexdigest()}  {name}\n"
             for name in ("base.apk", "upgrade.apk", self.public.name)))
-        self.assertEqual((test / "sample.sha256").read_text().strip(), SMOKE["FILES"]["DEMO_SHA"])
+        self.assertEqual((test / "sample.sha256").read_text().strip(), files.DEMO_SHA)
         self.assertFalse((self.home / "root/native").exists())
         self.assertFalse((self.home / "root/.local").exists())
         self.assertFalse((self.home / "root/.vellum").exists())
+
+    def test_release_key_and_nonzero_revisions_from_build_record(self):
+        candidate = self.candidate.with_name("remarkable-fb2-2.3.4_rc10-r9.apk")
+        key = "vellum-release.rsa.pub"
+        candidate.write_bytes(self.candidate.read_bytes())
+        for path in (self.public, self.key):
+            path.with_name(key).write_bytes(path.read_bytes())
+        self.record.write_text(self.record.read_text().replace(self.candidate.name, candidate.name)
+                               .replace(self.public.name, key))
+        self.stage()
+        test = self.home / "root/vellum-test"
+        self.assertEqual((test / "candidate").read_text(),
+                         f"remarkable-fb2-2.3.4_rc10-r9 remarkable-fb2-2.3.4_rc10-r10 {key}\n")
+        self.assertTrue((test / "artifacts.sha256").read_text().endswith(f"  {key}\n"))
+        self.assertFalse((test / self.public.name).exists())
+        self.check_guest_inputs(test, valid=True)
+        (test / "vellum-release.rsa").touch()
+        self.check_guest_inputs(test, valid=False)
+
+    def check_guest_inputs(self, test, *, valid):
+        # Only the pre-bootstrap checks, in scratch storage. Never run system setup.
+        script = (test / "vellum-guest.sh").read_text()
+        program = ("set -euo pipefail\nkeys=$PWD/keys\n"
+                   + script[script.index("absent()"):script.index("\noffline\n")]
+                   + "\ncheck_inputs\n")
+        result = subprocess.run(["bash", "-c", program], cwd=test, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, valid, result.stderr)
+
+    def test_guest_rejects_truncated_manifest_and_linked_key(self):
+        self.stage()
+        test = self.home / "root/vellum-test"
+        self.check_guest_inputs(test, valid=True)
+        manifest = test / "artifacts.sha256"
+        content = manifest.read_text()
+        manifest.write_text(content.splitlines()[0] + "\n")
+        self.check_guest_inputs(test, valid=False)
+        manifest.write_text(content)
+        key = test / self.key.name
+        key.unlink()
+        key.symlink_to(self.key)
+        self.check_guest_inputs(test, valid=False)
+
+    def test_reject_ambiguous_or_unsafe_key(self):
+        original = self.record.read_text()
+        for invalid in (original + "a" * 64 + "  vellum-release.rsa.pub\n",
+                        original.replace(self.key.name, f"../{self.key.name}")):
+            self.record.write_text(invalid)
+            with self.assertRaisesRegex(ValueError, "public signing key"):
+                smoke_vellum.stage_artifacts(self.output, self.artifacts)
+
+    def test_require_recorded_upgrade_for_commit_builds(self):
+        record = "SOURCE_COMMIT=" + "a" * 40 + "\n" + self.record.read_text()
+        for suffix in ("", "b" * 64 + "  vellum-test/upgrade.apk\n"):
+            self.record.write_text(record + suffix)
+            with self.assertRaisesRegex(ValueError, "recorded build output"):
+                smoke_vellum.stage_artifacts(self.output, self.artifacts)
 
     def test_reject_linked_artifact(self):
         self.public.unlink()
@@ -109,7 +164,7 @@ class Staging(TemporaryGuest):
                 original = path.read_bytes()
                 path.write_bytes(original.replace(b"VEVTVA", b"QUJDRA") + b"\n")
                 with self.assertRaisesRegex(ValueError, "recorded build output"):
-                    SMOKE["stage_artifacts"](self.output, self.artifacts)
+                    smoke_vellum.stage_artifacts(self.output, self.artifacts)
                 path.write_bytes(original)
 
     def test_reject_stale_or_ambiguous_build_record(self):
@@ -118,7 +173,7 @@ class Staging(TemporaryGuest):
                         original.replace(self.key.name, "other.pub")):
             with self.subTest(record=invalid), self.assertRaises(ValueError):
                 self.record.write_text(invalid)
-                SMOKE["stage_artifacts"](self.output, self.artifacts)
+                smoke_vellum.stage_artifacts(self.output, self.artifacts)
 
     def test_reject_linked_canonical_build(self):
         self.candidate.unlink()
@@ -140,7 +195,7 @@ class Console(TemporaryGuest):
     def boot(self, *chunks, mode="vellum"):
         self.serial = Mock()
         self.serial.recv.side_effect = [c.encode() for c in chunks] + [b""]
-        return WEB["boot"](self.serial, self.work, Mock(), mode)
+        return web.boot(self.serial, self.work, Mock(), mode)
 
     def test_same_console_fragmented_prompts_and_markers(self):
         chunks = [KERNEL + PROMPT[:8], PROMPT[8:], "\r\n" + RECEIPT + REBOOT[:19],
@@ -152,7 +207,7 @@ class Console(TemporaryGuest):
             call(COMMAND + b"\r"), call(COMMAND + b" resume\r")])
         self.serial.settimeout.assert_called_with(45)
         self.assertEqual((self.work / "console.log").read_bytes(), "".join(chunks).encode())
-        self.assertEqual(SMOKE["receipts"]("".join(chunks)), (BOOK, DRIVE))
+        self.assertEqual(smoke_vellum.receipts("".join(chunks)), (BOOK, DRIVE))
 
     def test_early_kernel_uptime_also_proves_a_fresh_boot(self):
         startup = "[    0.231771] driver warning\r\n[    0.232536] another warning\r\n"
@@ -191,9 +246,9 @@ class Console(TemporaryGuest):
 
         chunks = iter([PROMPT.encode(), REBOOT.encode()])
         self.serial.recv.side_effect = lambda size: next(chunks, None) or timeout(size)
-        with patch.object(WEB["time"], "monotonic", clock), self.assertRaisesRegex(
+        with patch.object(web.time, "monotonic", clock), self.assertRaisesRegex(
                 RuntimeError, "kernel startup"):
-            WEB["boot"](self.serial, self.work, Mock(), "vellum")
+            web.boot(self.serial, self.work, Mock(), "vellum")
         self.serial.sendall.assert_called_once_with(COMMAND + b"\r")
         self.assertEqual(clock.return_value, 240)
 
@@ -211,7 +266,7 @@ class Listings(TemporaryGuest):
         self.log.write_bytes(LOG.encode())
         self.relay = Mock()
         self.stock = Mock(return_value=True)
-        guard = patch.dict(WEB, stock_asset=self.stock)
+        guard = patch.object(web, "stock_asset", self.stock)
         guard.start()
         self.addCleanup(guard.stop)
         self.docs = {}
@@ -232,7 +287,7 @@ class Listings(TemporaryGuest):
         self.relay.exchange.side_effect = exchange
 
     def verify(self):
-        SMOKE["verify"](self.work, self.relay)
+        smoke_vellum.verify(self.work, self.relay)
 
     def test_both_branches_only_once(self):
         self.verify()

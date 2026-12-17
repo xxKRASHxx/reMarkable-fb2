@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 recipe=src/packages/remarkable-fb2
+# shellcheck source=src/packages/remarkable-fb2/VELBUILD
 . "$recipe/VELBUILD"
 [[ $license == MIT ]]
 pkgdir="$tmp/pkg"
@@ -44,14 +45,15 @@ else
 	done
 	licenses=home/root/.vellum/licenses/$pkgname
 	hook=home/root/.vellum/hooks/post-os-upgrade/$pkgname
-	printf '%s\n' .SIGN.RSA.vellum-dev.rsa.pub .PKGINFO .post-install .post-upgrade .pre-deinstall \
+	printf '%s\n' ".SIGN.RSA.$4" .PKGINFO .post-install .post-upgrade .pre-deinstall \
 		"$licenses"/{LICENSE,SOURCES} "$hook" >> "$tmp/payload"
 	cmp LICENSE "$pkgdir/$licenses/LICENSE"
 	grep -Fxq "$source" "$pkgdir/$licenses/SOURCES"
 	test -x "$pkgdir/$hook"
 	for program in "$pkgdir/$bin"/{fb2d,fb2-convert}; do
-		readelf -h "$program" | grep -q 'Machine:.*AArch64'
-		if readelf -l "$program" | grep -q INTERP; then exit 1; fi
+		readelf -h "$program" | grep 'Machine:.*AArch64' >/dev/null
+		headers=$(readelf -l "$program")
+		[[ $headers != *INTERP* ]]
 	done
 fi
 

@@ -1,0 +1,4 @@
+/device-files export-ignore
+/docs/spike-artifacts export-ignore
+/tests export-ignore
+/src/*/tests export-ignore

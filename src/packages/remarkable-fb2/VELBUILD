@@ -11,7 +11,7 @@ arch="aarch64"
 license="MIT"
 # Only the Paper Pro virtual package on the tested four-part firmware build.
 depends="mount-utils rmpp remarkable-os>=3.27.1.0 remarkable-os<3.27.1.1 librarian=0.4.0-r0 xovi=0.3.3-r3 xovi-extensions=19.0.1-r1 xovi-message-broker=19.0.1-r1 jq=1.8.1-r3"
-source="$url/releases/download/v0.1.0-alpha/$pkgname-$pkgver.tar.gz"
+source="$url/releases/download/$pkgver/$pkgname-$pkgver.tar.gz"
 image="rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc"
 options="check"
 
@@ -97,5 +97,5 @@ predeinstall() {
 }
 
 sha512sums="
-d8b338615f8a68a230c7412bfc74548c783f72956adc8ad93fd6cb202b3afb27ef0ccd352334f69850e29cfa653711ea2b859028b0bb0814a34420f6294a23d1  remarkable-fb2-0.1.0_alpha.tar.gz
+9493b382360864177de9c6b101e424c80728b5f3ff191aea41a88e02e95948726c48aa6f9b777f4543c92bf191290e9cca0e4396b5743a9f8534662477bcb423  remarkable-fb2-0.1.0_alpha.tar.gz
 "

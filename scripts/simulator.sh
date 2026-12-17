@@ -3,8 +3,13 @@
 # eink-emulator runs on the host. It is separate from the Cargo dev image.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 state=${REMARKABLE_FB2_STATE:-/var/tmp/remarkable-fb2}
+case "$state" in
+	/*) ;;
+	*) state=$PWD/$state ;;
+esac
+export REMARKABLE_FB2_STATE="$state"
 checkout=$state/eink-emulator
 firmware_dir=$state/firmware
 
@@ -21,12 +26,15 @@ export PYTHONUNBUFFERED=1
 
 usage() {
 	printf '%s\n' "Usage: scripts/simulator.sh [setup|run|list] [rm1|rm2|ferrari|chiappa]" \
-		"       scripts/simulator.sh prepare" \
-		"       scripts/simulator.sh files" \
-		"       scripts/simulator.sh native-assets" \
+		"       scripts/simulator.sh prepare|files|native-assets|install" \
+		"       scripts/simulator.sh native [--reference-only | --offline EPUB] [--headless]" \
+		"       scripts/simulator.sh web [--saved NAME] [--port PORT] [--headless]" \
+		"       scripts/simulator.sh koreader NAME [--headless]" \
+		"  NAME      paperpro, remarkable1 or remarkable2." \
 		"  prepare   Build QEMU and the Paper Pro firmware base only (no saved instance)." \
 		"  native-assets  Download pinned simulator extensions and jq with gh." \
 		"            Paper Pro uses native import with these assets and make dist." \
+		"  install   Sync built binaries and assets to the stopped, saved Paper Pro (make sim-install)." \
 		"  setup     Prepare the instance and copy device-files/ into My files. Default." \
 		"  run       Run setup, then open the saved instance with the USB web interface." \
 		"  files     Open a temporary Paper Pro with samples and the USB web interface." \
@@ -75,15 +83,6 @@ select_target() {
 	swu_name=remarkable-production-image-${version}-${device}-public.swu
 	swu_url=https://remarkable-software.s3.us-east-2.amazonaws.com/${swu_name}
 	swu=$firmware_dir/$swu_name
-}
-
-sha256_ok() {
-	file=$1
-	if command -v shasum >/dev/null 2>&1; then
-		printf '%s  %s\n' "$swu_sha256" "$file" | shasum -a 256 -c - >/dev/null 2>&1
-	else
-		printf '%s  %s\n' "$swu_sha256" "$file" | sha256sum -c - >/dev/null 2>&1
-	fi
 }
 
 sha256_check() {
@@ -152,7 +151,9 @@ require_host() {
 
 	if [ -n "$missing" ]; then
 		printf '%s\n' "The simulator needs host packages that are not installed:" "$missing" >&2
-		printf '%s\n' "From the repository root, run brew bundle." >&2
+		if [ "$(uname -s)" = Darwin ]; then
+			printf '%s\n' "From the repository root, run brew bundle." >&2
+		fi
 		exit 1
 	fi
 }
@@ -178,7 +179,7 @@ ensure_checkout() {
 
 ensure_firmware() {
 	mkdir -p "$firmware_dir"
-	if [ ! -f "$swu" ] || ! sha256_ok "$swu"; then
+	if [ ! -f "$swu" ] || ! sha256_check "$swu" >/dev/null 2>&1; then
 		tmp=$firmware_dir/$swu_name.partial
 		curl -fL --retry 5 --retry-delay 2 -o "$tmp" "$swu_url"
 		sha256_check "$tmp"
@@ -206,7 +207,7 @@ prepare() {
 
 setup() {
 	prepare
-	(cd "$checkout" && python3 "$root/scripts/device-files.py" "$name")
+	python3 -B -m scripts.sim sync "$name"
 	printf '%s\n' "$label instance $name is ready ($version, eink-emulator $rev)."
 	if [ "$id" = ferrari ]; then
 		printf '%s\n' "Open it with: scripts/simulator.sh run"
@@ -217,16 +218,30 @@ setup() {
 
 action=${1:-setup}
 target=${2:-ferrari}
+cd "$root"
 case "$action" in
+native|web|koreader)
+	export_host_path
+	exec python3 -B -m scripts.sim "$@"
+	;;
+install)
+	[ "$#" -eq 1 ] || { usage >&2; exit 1; }
+	disk=$checkout/machines/paperpro/disk.qcow2
+	if [ ! -f "$disk" ] || [ -L "$disk" ]; then
+		printf '%s\n' "Paper Pro instance is missing. Run: scripts/simulator.sh setup ferrari" >&2
+		exit 1
+	fi
+	export_host_path
+	exec python3 -B -m scripts.sim sync paperpro --require-native
+	;;
 native-assets)
 	[ "$#" -eq 1 ] || { usage >&2; exit 1; }
 	export_host_path
-	cd "$root"
 	mkdir -p target
 	gh release download v19-23052026 -R asivery/rm-xovi-extensions -p xovi-aarch64.tar.gz -D target --skip-existing
 	gh release download v0.4.0 -R rmitchellscott/rm-librarian -p librarian-aarch64.so -D target --skip-existing
 	gh release download jq-1.8.1 -R jqlang/jq -p jq-linux-arm64 -D target --skip-existing
-	python3 "$root/scripts/device-files.py" --check-assets
+	exec python3 -B -m scripts.sim check-assets
 	;;
 setup)
 	select_target "$target"
@@ -236,19 +251,18 @@ prepare)
 	[ "$#" -eq 1 ] || { usage >&2; exit 1; }
 	select_target ferrari
 	prepare_firmware
-	exec python3 -B "$root/scripts/smoke-vellum.py" --prepare
+	exec python3 -B -m scripts.sim prepare
 	;;
 files)
 	[ "$#" -eq 1 ] || { usage >&2; exit 1; }
 	select_target ferrari
-	prepare
-	cd "$checkout"
-	exec python3 "$root/scripts/device-files.py" --temporary "$mke2fs"
+	prepare_firmware
+	exec python3 -B -m scripts.sim files
 	;;
 run)
 	select_target "$target"
 	setup
-	exec python3 "$root/scripts/sim-web.py" --saved "$name"
+	exec python3 -B -m scripts.sim web --saved "$name"
 	;;
 list)
 	export_host_path

@@ -10,7 +10,8 @@ services:
     environment:
       CARCH: aarch64
       VBUILD_DRIVER: docker
-      VBUILD_KEY_NAME: vellum-dev
+      CI: ${CI:-}
+      SOURCE_COMMIT: ${SOURCE_COMMIT:-}
       HOME: ${HOME:?}/.local/share/remarkable-fb2/package
       TMPDIR: ${HOME}/.local/share/remarkable-fb2/package/tmp
       SOURCE_DATE_EPOCH: "1797379200"

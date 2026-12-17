@@ -23,9 +23,24 @@ the SPDX identifier `MIT`. Third-party components retain their own terms.
   [XOVI, its extensions, the broker, Librarian and jq](vellum.md#stable-package-index)
   as separate dependencies. Their binaries are not part of this APK.
 - Exclude `device-files/`, test data, screenshots, guest images, the web
-  adapter, `sim-register.sh`, simulator bootstrap and KOReader. The sample books
-  are test/simulator inputs, not approved release assets. Do not distribute
-  the checkout or all of `dist/` as a release archive.
+  adapter, `sim-register.sh`, simulator bootstrap and KOReader. The sample
+  books are for tests and the simulator only. They aren't approved for
+  release. Don't distribute the checkout or all of `dist/` as a release archive.
+
+For a GitHub Release, [the publisher](../scripts/release.py) accepts only
+the following six assets. Substitute the literal `pkgver` for `<tag>` and
+the APK revision for `<revision>`:
+
+- `remarkable-fb2-<tag>-r<revision>.apk` and `vellum-release.rsa.pub`
+- `remarkable-fb2-<tag>.tar.gz`, the exact source archive named by the recipe
+- `remarkable-fb2-<tag>-aarch64.tar.gz`, containing both executables,
+  `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `COPYRIGHT-library.html`
+- `package-build.txt` and `SHA256SUMS`
+
+Keep release notes in the release description. Don't publish the candidate
+tar, upgrade APK, test fixtures, private keys, firmware or disks.
+[Export rules](../.gitattributes) exclude fixtures from Git's own tag
+archives. Those archives still differ from the recipe's source tarball.
 
 ## Rebuild and check the notices
 
@@ -49,52 +64,68 @@ Run `make package-lint` and `make package` from a trusted checkout. The
 It uses [vbuild 0.0.39](https://github.com/Eeems/vbuild/tree/0.0.39) to
 generate the APKBUILD and hooks, then runs Vellum's
 [validation and lint scripts](https://github.com/vellum-dev/vellum/tree/ed63966a337ab027eecfa2df768383a2edd83c06/scripts).
-`vbuild all` always asks Docker to pull `:main` for the daemon architecture.
-The builder only supports amd64. [The wrapper](../scripts/package.sh)
-therefore calls `abuild` in the same builder pinned by digest, explicitly
-selecting `linux/amd64`. The recipe compiles both binaries from `Cargo.lock`
+`vbuild all` always asks Docker to pull `:main` for the daemon's architecture,
+but the builder supports only amd64. [The wrapper](../scripts/package.sh)
+calls `abuild` directly in that builder, pins the image by digest and
+selects `linux/amd64`. The recipe compiles both binaries from `Cargo.lock`
 in the pinned Rust 1.100.1 image and regenerates their notices there.
 
-`make package` verifies the development signature and compares the APK
-payload against the build, including both static ARM64 binaries, notices,
-hooks, license metadata and dependencies. It writes:
+`make package` builds one candidate. `make package-artifacts` uses the same
+compiled binaries to package both the candidate and the next APK revision
+for the [upgrade test](vellum.md#reproduce).
+The [signer](../scripts/package-sign.sh) signs the control data in a separate
+container without network access. Packaging verifies the APK signature and
+compares both static binaries, notices, hooks, license metadata and dependencies
+against the build. Look for the candidate under `dist/aarch64/` and the
+matching public key, source archive, binaries, notices and `package-build.txt`
+in `dist/`.
 
-- `dist/aarch64/remarkable-fb2-0.1.0_alpha-r0.apk` and `dist/vellum-dev.rsa.pub`
-- `dist/remarkable-fb2-0.1.0_alpha.tar.gz` and `dist/package-build.txt`
-  with the command, tools, image identities and SHA-256 hashes
-
-The private development key stays in
-`~/.local/share/remarkable-fb2/package/.config/vbuild/`. Never distribute
-it or use it for a public feed. The [simulator test](vellum.md#reproduce)
-uses the release candidate and a separate test-only revision.
+Compare `SOURCE_COMMIT`, tool versions, pinned image digests, source hash
+and unsigned payloads from clean builds of the same commit. Check the
+hashes of both binaries and the notice files before comparing signatures.
+Different keys change the signed APK hash. The local development key stays
+in `~/.local/share/remarkable-fb2/package/.config/vbuild/`. PRs and manual
+dry runs use disposable keys (`vellum-dev.rsa.pub`). Don't trust either
+kind of key for an official release. Follow the [release verification steps](releasing.md#verify-a-release)
+to check the protected key and downloaded assets.
 
 ### Source and publication gate
 
 [The source list](../scripts/package-source.sh) excludes the recipe, tests,
 books, simulator and generated artifacts. The packaging image fixes the file
 order, modes, owners and timestamps. After an intentional source change,
-review the inputs and update `sha512sums` in `VELBUILD` using the packaging
-image's GNU tar and gzip. For a mismatched archive the build stops before
-compiling or signing. Don't substitute a GitHub-generated checkout archive.
+review `bash scripts/package-source.sh --list`, run `make release-prep`
+and compare the archive contents with that allowlist:
 
-The repository is private and the release URL doesn't exist yet. For local
-builds, `vbuild gen` checks the public maintainer profile because its
-anonymous homepage probe returns 404 for this project. The wrapper restores
-the project URL in the generated APKBUILD and seeds the distfile cache with
-the verified archive. Both the recipe and installed `SOURCES` retain the
-intended release URL. **Before submission**, make the project page and exact
-archive publicly accessible, then verify the unmodified recipe with an empty
-cache, no credentials and the upstream build workflow. Local builds do not
-prove anonymous fetching.
+```sh
+tag=$(python3 -B scripts/version.py show)
+tar -tzf "dist/remarkable-fb2-$tag.tar.gz"
+shasum -a 512 "dist/remarkable-fb2-$tag.tar.gz"
+```
+
+Check that `sha512sums` in `VELBUILD` matches the new archive before
+committing. The build stops before compiling or signing on a mismatch.
+
+The repository is private, so `vbuild gen` gets a 404 when it checks the
+project homepage without credentials. For local builds, the wrapper points
+that check at the maintainer's public profile. It restores the project URL
+in the generated APKBUILD and puts the verified archive in the distfile
+cache. Both the recipe and installed `SOURCES` retain the intended release URL.
+
+Before [submitting to Vellum](vellum.md#submit-to-vellum), confirm that
+the project and the exact archive are public. Download the archive without
+credentials, verify its SHA-512 and build the unmodified recipe with an
+empty cache. A local build or private GitHub Release can't prove the download
+works without credentials.
 
 ## Notice sources
 
 [The generator](../scripts/notices.sh) uses the workspace's locked
 `aarch64-unknown-linux-musl` graph. It copies upstream license, copyright and
 notice files from Cargo's crates.io cache and records versioned source links.
-Re-review these inputs after any dependency, feature, target or toolchain
-change. File discovery cannot identify new obligations in source headers or
-embedded assets.
+Review these inputs again whenever a dependency, feature, target or toolchain
+changes. Check source headers and embedded assets by hand. The generator
+can't detect new obligations there.
 
 For this lockfile, 57 external crates are reachable via normal edges without
 procedural macros. The notices conservatively include nine more build-time

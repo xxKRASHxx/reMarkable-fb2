@@ -1,4 +1,4 @@
-// Inserted into the pinned stock provider by sim-web.py, never installed in the guest.
+// Inserted into the pinned stock provider by scripts.sim.web, never installed in the guest.
 function useWebImport(React, store, stockImport, exportFile) {
     async function upload(file, folder) {
         const body = new FormData();

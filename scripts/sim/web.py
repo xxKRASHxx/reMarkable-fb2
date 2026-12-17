@@ -1,6 +1,5 @@
 """Run a reMarkable simulator with Xochitl's USB web interface on localhost."""
 
-import argparse
 import errno
 import hashlib
 import http.client
@@ -10,18 +9,13 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import select
 import shlex
-import shutil
 import socket
 import subprocess
-import sys
-import tempfile
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
 FOLDER_ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 GET_PATH = re.compile(
     r"/(?:index\.html|favicon-32x32\.png|assets/(?:index\.(?:js|css)|rm_logo\.svg)"
@@ -51,7 +45,7 @@ def web_overlay(relay):
         return None
     status, headers, data = asset
     try:
-        hook = (ROOT / "scripts/web-import.js").read_bytes()
+        hook = Path(__file__).with_name("web-import.js").read_bytes()
     except OSError as exc:
         print(f"Cannot read FB2 overlay; keeping stock page: {exc}", flush=True)
         return None
@@ -98,13 +92,6 @@ def upload_part(body, boundary):
     elif b"fb2" in mime or b"fictionbook" in mime:
         raise ValueError("Conflicting file type")
     return name, part[split + 4:]
-
-
-def stage(work, populate):
-    samples = work / "samples"
-    (samples / "Books").mkdir(parents=True)
-    shutil.copyfile(ROOT / "device-files/SampleEPUB.epub", samples / "Reference.epub")
-    populate(samples, work / "home")
 
 
 class VellumBoot:
@@ -434,13 +421,10 @@ def web_server(port):
     raise RuntimeError("No free simulator web port; set REMARKABLE_FB2_WEB_PORT")
 
 
-def launch_web(work, command, *, mode="stock", port=None, headless=False):
+def launch_web(work, command, *, mode="stock", port=None, require_fb2=False):
     if mode not in ("stock", "native", "koreader"):
         raise ValueError(mode)
-    command = command.copy()
-    command[command.index("mon:stdio")] = f"unix:{work}/serial,server=on,wait=off"
-    if headless:
-        command[command.index("-display") + 1] = "none"
+    command = [*command, "-qmp", f"unix:{work}/qmp.sock,server=on,wait=off"]
     with web_server(port) as server, socket.socket(socket.AF_UNIX) as console, \
             socket.socket(socket.AF_UNIX) as serial:
         server.origin = f"http://127.0.0.1:{server.server_port}"
@@ -455,6 +439,8 @@ def launch_web(work, command, *, mode="stock", port=None, headless=False):
                 if status != 200:
                     raise RuntimeError(f"Xochitl returned HTTP {status} for the web interface")
                 server.overlay = web_overlay(server.relay) if fb2_ready else None
+                if require_fb2 and not server.overlay:
+                    raise RuntimeError("Native FB2 import or web overlay unavailable")
                 if server.overlay:
                     print("FB2 enabled for Import and drop.", flush=True)
                 console.bind(str(work / "console"))
@@ -473,33 +459,3 @@ def launch_web(work, command, *, mode="stock", port=None, headless=False):
             finally:
                 if process.poll() is None:
                     process.terminate()
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int)
-    parser.add_argument("--saved", choices=["paperpro", "remarkable1", "remarkable2"])
-    parser.add_argument("--headless", action="store_true")
-    args = parser.parse_args()
-    os.chdir(Path(os.getenv("REMARKABLE_FB2_STATE", "/var/tmp/remarkable-fb2")) / "eink-emulator")
-    sys.path.insert(0, str(Path.cwd()))
-    from eink_emulator.images.common import find_tool
-
-    files = runpy.run_path(str(ROOT / "scripts/device-files.py"))
-    with tempfile.TemporaryDirectory(dir=Path.cwd().parent, prefix="web-") as tmp:
-        work = Path(tmp)
-        if args.saved:
-            command = shlex.split(subprocess.check_output(
-                ["./eink", "run", args.saved, "--dry-run"], text=True))
-            if sys.platform == "darwin":
-                command[command.index("-display") + 1] = "cocoa,show-cursor=on,zoom-to-fit=on"
-            command.extend(["-qmp", f"unix:{work}/qmp.sock,server=on,wait=off"])
-        else:
-            print(f"Disposable guest: {work}", flush=True)
-            stage(work, files["populate"])
-            command = files["temporary_command"](work, find_tool("mke2fs"))
-        launch_web(work, command, port=args.port, headless=args.headless)
-
-
-if __name__ == "__main__":
-    main()

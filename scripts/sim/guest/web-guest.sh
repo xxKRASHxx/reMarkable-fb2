@@ -1,5 +1,5 @@
 #!/bin/bash
-# Only staged by device-files.py in the simulator's home partition.
+# Only staged by scripts.sim in the simulator's home partition.
 set -eu
 trap 'echo WEB_FAILED "$LINENO"' ERR
 cd /home/root
