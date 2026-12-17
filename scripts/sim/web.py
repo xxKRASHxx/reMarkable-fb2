@@ -137,6 +137,15 @@ class VellumBoot:
             elif line == "TRACE_RESUME same-boot":
                 reboot_trace("A", "web.py:receive", "Resume ran on original boot")
             # #endregion
+            # #region agent log
+            if re.fullmatch(r"TRACE_OVERLAY (before|after)-add [\w .=:-]+", line):
+                reboot_trace("E,F,G", "web.py:receive", "Overlay snapshot", evidence=line)
+            elif line.endswith(("Unmounting /etc overlay...", "Mounts restored to normal state",
+                                "umount: /etc: target is busy.")):
+                reboot_trace("G", "web.py:receive", "Mount helper", event=line.strip()[-36:])
+            elif re.fullmatch(r"TRACE_OVERLAY failure [\w .=:-]+", line):
+                reboot_trace("E,F,G", "web.py:receive", "Overlay at failure", evidence=line)
+            # #endregion
             if (self.phase == "ready" or "WEB_FAILED" in line
                     or re.search(r"NATIVE_(?:READY|FAILED)|/home/root/native/|native-fb2d|sim-register\.sh", line)):
                 raise RuntimeError(f"Unexpected Vellum console output: {line}")
@@ -238,6 +247,13 @@ def boot(serial, work, process, mode):
             serial.sendall(f"exec bash /home/.sim-web.sh {mode}\r".encode())
             sent = True
         if b"WEB_FAILED" in output:
+            # #region agent log
+            if mode == "native":
+                facts = re.findall(rb"^TRACE_UNIT (?:native-fb2d|xochitl|event) [\w= -]+\r?$",
+                                   output, re.M)
+                reboot_trace("H,I,J", "web.py:boot", "Native startup failure",
+                             units=[fact.decode().strip() for fact in facts])
+            # #endregion
             break
         ready = re.search(rb"WEB_READY( FB2)?\n", output)
         if ready:

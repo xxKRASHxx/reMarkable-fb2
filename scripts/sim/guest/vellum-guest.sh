@@ -5,6 +5,9 @@ if [[ ${1:-} == resume ]]; then echo 'TRACE_RESUME entered'; fi
 # #endregion
 set -Eeuo pipefail
 failed() {
+    # #region agent log
+    if declare -F trace_overlay >/dev/null; then trace_overlay failure || :; fi
+    # #endregion
     journalctl -b -u fb2d --no-pager || :
     echo "WEB_FAILED Vellum check at line $1"
 }
@@ -166,6 +169,30 @@ mount_state() {
     awk '$2 == "/" || $2 == "/etc" { split($4, options, ","); print $2, $3, options[1] }' /proc/mounts
 }
 
+# #region agent log
+trace_overlay() {
+    local phase=$1 pid comm
+    # Record process names only, never command lines, paths or file contents.
+    while read -r pid; do
+        if read -r comm < "/proc/$pid/comm" 2>/dev/null; then
+            printf 'TRACE_OVERLAY %s reader=%s\n' "$phase" "$comm"
+        fi
+    done < <( { ls -ld /proc/[0-9]*/{cwd,fd/*} 2>/dev/null || :; } |
+        awk '/ -> \/etc(\/|$)/ {split($0,p,"/proc/"); split(p[2],n,"/"); print n[1]}' | sort -u)
+    awk -v phase="$phase" '
+        $2 == "/" {split($4,root,",")}
+        $2 == "/etc" {split($4,etc,","); fs=$3}
+        $2 ~ /^\/etc\// {children++}
+        END {printf "TRACE_OVERLAY %s root=%s etc=%s:%s children=%d\n", phase,root[1],fs,etc[1],children}
+    ' /proc/mounts
+    if [[ -e /etc/vellum/reenabled ]]; then
+        echo "TRACE_OVERLAY $phase marker=present"
+    else
+        echo "TRACE_OVERLAY $phase marker=absent"
+    fi
+}
+# #endregion
+
 wait_for_overlay() {
     # The next mount-rw needs exclusive access to /etc. Wait for readers
     # between transactions, never retry a failed install or re-enable.
@@ -186,6 +213,11 @@ logged() {
 
 running() {
     local package=$1 version=$2 i path owners
+    # #region agent log
+    if [[ $package == base.apk && ! -e boot.id ]]; then
+        trace_overlay after-add
+    fi
+    # #endregion
     offline
     test "$(mount_state)" = "$(cat mounts)"
     # On resume, require a new auto-started watcher before invoking Vellum.
@@ -365,6 +397,9 @@ if [[ $# == 0 ]]; then
     bootstrap
     mount_state > mounts
     test -s mounts
+    # #region agent log
+    trace_overlay before-add
+    # #endregion
     vellum add --no-progress "$PWD/base.apk"
     running base.apk "$base_version"
     shopt -s nullglob

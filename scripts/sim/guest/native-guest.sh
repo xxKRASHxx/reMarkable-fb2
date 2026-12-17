@@ -128,7 +128,24 @@ EOF
             done
             test "$i" -lt 90
             if test -f demo.fb2.sha256; then check_demo; fi
-            systemctl is-active --quiet native-fb2d
+            # #region agent log
+            systemctl is-active --quiet native-fb2d || {
+                for service in native-fb2d xochitl; do
+                    systemctl show "$service" -p ActiveState -p SubState -p Result \
+                        -p ExecMainCode -p ExecMainStatus -p NRestarts -p OOMPolicy |
+                        awk -v unit="$service" '{print "TRACE_UNIT",unit,$0}'
+                done
+                journalctl -b -u xochitl -u native-fb2d --no-pager -o cat |
+                    awk '/Main process exited|Failed with result|Stopping |Stopped |watchdog|[Oo][Oo][Mm]/ {
+                        kind="exit"
+                        if (/Stopping |Stopped /) kind="stop"
+                        if (/[Oo][Oo][Mm]/) kind="oom"
+                        if (/watchdog/) kind="watchdog"
+                        print "TRACE_UNIT event", NR, kind
+                    }'
+                false
+            }
+            # #endregion
             touch /run/fb2-ready
         fi
         echo NATIVE_READY
