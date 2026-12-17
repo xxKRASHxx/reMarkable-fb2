@@ -1,5 +1,8 @@
 #!/bin/bash
 # Only staged in scripts.sim.smoke_vellum's fresh Paper Pro home.
+# #region agent log
+if [[ ${1:-} == resume ]]; then echo 'TRACE_RESUME entered'; fi
+# #endregion
 set -Eeuo pipefail
 failed() {
     journalctl -b -u fb2d --no-pager || :
@@ -28,6 +31,14 @@ args=(--root "$root" --library "$library" --converter "$converter"
 uuid_re='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
 [[ $boot_id =~ $uuid_re ]]
+# #region agent log
+if [[ ${1:-} == resume ]]; then
+    echo 'TRACE_RESUME started'
+    if read -r original_boot < boot.id && [[ $original_boot == "$boot_id" ]]; then
+        echo 'TRACE_RESUME same-boot'
+    fi
+fi
+# #endregion
 grep -x 'IMG_VERSION="3.27.1.0"' /etc/os-release
 grep Ferrari /sys/devices/soc0/machine
 if test -w /sys/power/wake_lock; then echo vellum-test > /sys/power/wake_lock; fi
@@ -420,8 +431,17 @@ uuid=${state[1]}
 ink=${state[2]}
 uncertain=${state[3]}
 drive_hash=$(digest DriveBook.fb2)
+# #region agent log
+echo 'TRACE_RESUME inputs'
+# #endregion
 running base.apk "$base_version"
+# #region agent log
+echo 'TRACE_RESUME service'
+# #endregion
 preserved
+# #region agent log
+echo 'TRACE_RESUME preserved'
+# #endregion
 echo "VELLUM_RESUMED $boot_id"
 register "$drive_hash" DriveBook.fb2 usb-drive
 drive_uuid=$registered
