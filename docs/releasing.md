@@ -14,8 +14,10 @@ The workflow files don't configure repository rules.
 
 1. Allow squash merges only. Protect `main` against force pushes and
    deletion. Require a PR whose branch is up to date with `main`.
-   Once a ready PR reports `Test: Verify merge requirements` (job `merge-gate`),
-   require that exact check. The draft summary doesn't count.
+   Once a ready PR reports `Test / Verify merge requirements`, require
+   the check named `Verify merge requirements` (job `merge-gate`). Replace
+   the old `Test: Verify merge requirements` rule if present. The draft
+   summary doesn't count.
 2. Allow only the publisher to create tags matching `[0-9]*`. Block
    updates and deletion. Confirm the publisher can create a tag without
    letting contributors bypass the rules. Only the Release publish job
@@ -26,7 +28,7 @@ The workflow files don't configure repository rules.
    Set the repository Actions variable `VELLUM_RELEASE_PUBLIC_KEY_SHA256`
    to the lowercase SHA-256 of the corresponding public key file, including
    its final newline (`shasum -a 256 vellum-release.rsa.pub`). Keep an independent
-   record of this fingerprint. Only [Build's signing job](../.github/workflows/build.yml)
+   record of this fingerprint. Only [Release's signing job](../.github/workflows/release.yml)
    on a `main` push writes the PEM to a temporary `VELLUM_RELEASE_KEY_FILE`.
    It removes the file on exit. Keep the key out of the checkout, PRs,
    guests and artifacts. The merge approves publication. Don't require
@@ -35,7 +37,8 @@ The workflow files don't configure repository rules.
    Git, Python 3.11+, Node, `gh`, `curl`, `jq` and a C toolchain. Allow
    downloads of images, firmware, GitHub assets and the Vellum feed. Build
    checks for at least 10 GiB free before integration and installs the QEMU
-   dependencies listed in `build.yml`. Allow space for Docker separately.
+   dependencies listed in the [simulator action](../.github/actions/simulate/action.yml).
+   Allow space for Docker separately.
    Run `make docker-info` locally. On Apple Silicon, [Colima](../README.md#development)
    supplies the Docker VM. Linux uses the existing engine. Both use the
    pinned `linux/amd64` package builder for `aarch64-unknown-linux-musl`.
@@ -44,7 +47,7 @@ The workflow files don't configure repository rules.
 ### Rehearse without publishing
 
 Use a prepared candidate branch. In Actions, select
-[Release: Tag and publish the GitHub Release](../.github/workflows/release.yml),
+[Release](../.github/workflows/release.yml),
 then **Run workflow** on that branch. To use the CLI instead, set `branch`
 to the branch name and run:
 
@@ -62,7 +65,7 @@ Check that the run used the intended commit. A manual run validates the
 local metadata, signs with a disposable key and runs both integration tests.
 Download the `release-aarch64-…` artifact. Compare `release-notes.md` to the
 changelog and run `shasum -a 256 -c SHA256SUMS` inside its `release/` directory.
-Expect `Release: Publish the GitHub Release` to be skipped. For an unused
+Expect `Release / Publish the GitHub Release` to be skipped. For an unused
 beta, run the [exact tag lookup](#when-a-check-fails) before and after
 dispatch. Both lookups should exit with status 2. Confirm there is no
 draft or published beta in Releases. This rehearsal
@@ -88,7 +91,7 @@ make test-host
 make test-node
 ```
 
-Expect separate Rust, Python and Node results and `Test: Summarize draft tests`.
+Expect separate Rust, Python and Node results and `Test / Summarize draft tests`.
 The firmware download, package build and guest boots wait for a ready PR
 with a valid version. You can revise the notes while the change is in draft.
 
@@ -145,9 +148,9 @@ That doesn't test the base or the remote.
 
 Push and mark the PR ready. Changing the status starts Test again without
 another commit. Once the version and recipe checks pass, Test calls
-[Build](../.github/workflows/build.yml) on the proposed merge. Build compiles
-once. Both integration jobs use that candidate: `Test: Verify web imports`
-uses the staged binaries, and `Test: Verify the APK lifecycle on Paper Pro`
+[Build](../.github/actions/build/action.yml) on the proposed merge. Build compiles
+once. Both integration jobs use that candidate: `Test / Verify web imports`
+uses the staged binaries, and `Test / Verify the APK lifecycle on Paper Pro`
 uses the signed APK and a test-only upgrade. Every required job must pass.
 A skipped integration job blocks the merge.
 

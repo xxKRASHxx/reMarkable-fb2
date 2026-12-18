@@ -1,0 +1,44 @@
+name: Simulate
+description: Run a disposable Paper Pro check against the existing candidate.
+inputs:
+  artifact-id:
+    description: Candidate artifact ID from this run
+    required: true
+  sha256:
+    description: Expected candidate archive checksum
+    required: true
+  target:
+    description: Make target for the selected simulator check
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: "Test: Download this run's ARM64 candidate"
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        # Empty inputs would download every artifact. An invalid ID fails closed.
+        artifact-ids: ${{ inputs.artifact-id || '0' }}
+        path: dist
+        digest-mismatch: error
+    - name: "Test: Verify and unpack the candidate"
+      shell: bash
+      env:
+        CANDIDATE_SHA256: ${{ inputs.sha256 }}
+      run: python3 -B scripts/release.py unpack
+    - name: "Test: Check simulator space and install host dependencies"
+      shell: bash
+      run: |
+        df -h "$RUNNER_TEMP"
+        test "$(df --output=avail -BM "$RUNNER_TEMP" | awk 'NR==2 {print int($1)}')" -ge 10240
+        gh --version
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends bison flex ninja-build meson \
+          python3-venv pkg-config libglib2.0-dev libpixman-1-dev libgnutls28-dev \
+          libslirp-dev zlib1g-dev device-tree-compiler libfdt-dev e2fsprogs cpio
+    - name: "Test: Run the simulator check"
+      shell: bash
+      env:
+        REMARKABLE_FB2_STATE: ${{ runner.temp }}/paperpro
+        GH_TOKEN: ${{ github.token }}
+        TARGET: ${{ inputs.target }}
+      run: make "$TARGET"

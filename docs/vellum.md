@@ -212,7 +212,7 @@ simulator test nor a synthetic ink file can replace a hardware test.
 ### Prepare the recipe
 
 After hardware sign-off, the maintainer runs
-[Distribute: Publish to Vellum](../.github/workflows/publish.yml) from
+[Distribute](../.github/workflows/publish.yml) from
 `main`, specifying the tag explicitly:
 
 ```sh

@@ -1,4 +1,4 @@
-name: "Test: Run pull request checks"
+name: Test
 
 on:
   pull_request:
@@ -8,13 +8,16 @@ on:
 permissions:
   contents: read
 
+env:
+  SOURCE_COMMIT: ${{ github.sha }}
+
 concurrency:
   group: test-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   rust:
-    name: "Test: Run Rust tests"
+    name: Run Rust tests
     runs-on: ubuntu-24.04
     steps:
       - &checkout
@@ -27,7 +30,7 @@ jobs:
         run: make test
 
   python:
-    name: "Test: Check Python adapters"
+    name: Check Python adapters
     runs-on: ubuntu-24.04
     steps:
       - *checkout
@@ -35,7 +38,7 @@ jobs:
         run: make test-host
 
   node:
-    name: "Test: Verify the Node import callback"
+    name: Verify the Node import callback
     runs-on: ubuntu-24.04
     steps:
       - *checkout
@@ -43,7 +46,7 @@ jobs:
         run: make test-node
 
   style:
-    name: "Test: Check formatting and Clippy"
+    name: Check formatting and Clippy
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
@@ -52,7 +55,7 @@ jobs:
         run: make fmt-check clippy
 
   notices:
-    name: "Test: Verify license notices"
+    name: Verify license notices
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
@@ -61,7 +64,7 @@ jobs:
         run: make test-notices
 
   version:
-    name: "Test: Check version and tag availability"
+    name: Check version and tag availability
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
@@ -81,7 +84,7 @@ jobs:
           make version-check BASE="$BASE"
 
   lint:
-    name: "Test: Lint the Vellum recipe"
+    name: Lint the Vellum recipe
     needs: version
     runs-on: ubuntu-24.04
     steps:
@@ -90,14 +93,44 @@ jobs:
         run: make package-lint
 
   build:
-    name: "Build: Package and test ARM64"
+    name: Package the ARM64 APK
     needs: [version, lint]
-    uses: ./.github/workflows/build.yml
+    runs-on: ubuntu-24.04
+    outputs:
+      id: ${{ steps.build.outputs.id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - *checkout
+      - name: "Build: Package with a disposable key"
+        id: build
+        uses: ./.github/actions/build
+
+  integration:
+    name: ${{ matrix.check }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: Verify web imports
+            target: web-test-existing
+          - check: Verify the APK lifecycle on Paper Pro
+            target: package-test-existing
+    steps:
+      - *checkout
+      - name: "Test: ${{ matrix.check }}"
+        uses: ./.github/actions/simulate
+        with:
+          artifact-id: ${{ needs.build.outputs.id }}
+          sha256: ${{ needs.build.outputs.sha256 }}
+          target: ${{ matrix.target }}
 
   merge-gate:
-    name: "Test: ${{ github.event.pull_request.draft && 'Summarize draft tests' || 'Verify merge requirements' }}"
+    name: ${{ github.event.pull_request.draft && 'Summarize draft tests' || 'Verify merge requirements' }}
     if: always()
-    needs: [rust, python, node, style, notices, version, lint, build]
+    needs: [rust, python, node, style, notices, version, lint, build, integration]
     runs-on: ubuntu-24.04
     steps:
       - name: "Test: Require every applicable job to pass"
@@ -111,5 +144,6 @@ jobs:
                   needs.notices.result == 'success' &&
                   needs.version.result == 'success' &&
                   needs.lint.result == 'success' &&
-                  needs.build.result == 'success')) }}
+                  needs.build.result == 'success' &&
+                  needs.integration.result == 'success')) }}
         run: test "$PASSED" = true

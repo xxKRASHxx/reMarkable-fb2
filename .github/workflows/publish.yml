@@ -1,4 +1,4 @@
-name: "Distribute: Publish to Vellum"
+name: Distribute
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   handoff:
-    name: "Distribute: Prepare the Vellum PR files"
+    name: Prepare the Vellum PR files
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     env:

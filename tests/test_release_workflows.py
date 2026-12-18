@@ -5,9 +5,12 @@ import re
 import unittest
 
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
-TEST, BUILD, RELEASE, DISTRIBUTE = (
-    (WORKFLOWS / f"{name}.yml").read_text() for name in ("test", "build", "release", "publish")
+GITHUB = Path(__file__).resolve().parents[1] / ".github"
+TEST, RELEASE, DISTRIBUTE = (
+    (GITHUB / "workflows" / f"{name}.yml").read_text() for name in ("test", "release", "publish")
+)
+BUILD, SIMULATE = (
+    (GITHUB / "actions" / name / "action.yml").read_text() for name in ("build", "simulate")
 )
 MAIN_PUSH = "if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
 
@@ -17,6 +20,16 @@ def job(workflow, name):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_check_names_are_stage_and_action(self):
+        for workflow, stage in ((TEST, "Test"), (RELEASE, "Release"), (DISTRIBUTE, "Distribute")):
+            self.assertEqual(workflow.splitlines()[0], f"name: {stage}")
+            # GitHub inserts the caller job name for nested workflows.
+            self.assertNotIn("uses: ./.github/workflows/", workflow)
+            for name in re.findall(r"^    name: (.+)$", workflow, re.M):
+                self.assertNotRegex(name, r"(Test|Build|Release|Distribute):| / ")
+        self.assertIn("name: Run Rust tests", job(TEST, "rust"))
+        self.assertIn("name: ${{ matrix.check }}", job(TEST, "integration"))
+
     def test_same_commit_draft_to_ready_transition(self):
         self.assertIn("ready_for_review, converted_to_draft", TEST)
         self.assertIn("cancel-in-progress: true", TEST)
@@ -24,7 +37,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("if: always()", gate)
         self.assertIn("draft && 'Summarize draft tests' || 'Verify merge requirements'", gate)
         common = ("rust", "python", "node")
-        ready = ("style", "notices", "version", "lint", "build")
+        ready = ("style", "notices", "version", "lint", "build", "integration")
         self.assertIn(f"needs: [{', '.join(common + ready)}]", gate)
         # Check the whole predicate: a skipped or failed build must not act like success.
         def passed(names):
@@ -43,33 +56,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(TEST.count("make test-node"), 1)
 
     def test_failed_simulator_blocks_release(self):
-        integration = job(BUILD, "integration")
-        self.assertIn("needs: [package, sign]", integration)
-        self.assertIn("target: package-test-existing", integration)
-        self.assertIn("target: web-test-existing", integration)
-        self.assertIn("make ${{ matrix.target }}", integration)
-        verified = job(BUILD, "verified")
-        self.assertIn("needs: integration", verified)
-        self.assertIn("if: always()", verified)
-        self.assertIn('test "${{ needs.integration.result }}" = success', verified)
-        self.assertNotIn("continue-on-error", BUILD + RELEASE)
         for workflow in (TEST, RELEASE):
-            self.assertIn("uses: ./.github/workflows/build.yml", job(workflow, "build"))
-        for name, needs in (("build", "version"), ("prepare", "build"), ("publish", "prepare")):
+            integration = job(workflow, "integration")
+            self.assertIn("target: package-test-existing", integration)
+            self.assertIn("target: web-test-existing", integration)
+            self.assertIn("uses: ./.github/actions/simulate", integration)
+            self.assertIn("target: ${{ matrix.target }}", integration)
+        self.assertIn('make "$TARGET"', SIMULATE)
+        self.assertIn("needs: build", job(TEST, "integration"))
+        self.assertIn("needs: [package, sign]", job(RELEASE, "integration"))
+        prepare = job(RELEASE, "prepare")
+        self.assertIn("needs: [package, sign, integration]", prepare)
+        self.assertIn('test "${{ needs.integration.result }}" = success', prepare)
+        self.assertNotIn("continue-on-error", TEST + RELEASE + BUILD + SIMULATE)
+        self.assertIn("uses: ./.github/actions/build", job(TEST, "build"))
+        for name in ("package", "sign"):
+            self.assertIn("uses: ./.github/actions/build", job(RELEASE, name))
+        for name, needs in (("package", "version"), ("sign", "version"), ("publish", "prepare")):
             self.assertIn("needs: " + needs, job(RELEASE, name))
             self.assertNotIn("always()", job(RELEASE, name))
 
     def test_only_protected_main_signs_and_only_publisher_writes(self):
-        combined = TEST + BUILD + RELEASE + DISTRIBUTE
+        combined = TEST + BUILD + SIMULATE + RELEASE + DISTRIBUTE
         self.assertEqual(combined.count("contents: write"), 1)
         self.assertEqual(combined.count("secrets."), 1)
         self.assertNotIn("secrets: inherit", combined)
-        sign = job(BUILD, "sign")
+        sign = job(RELEASE, "sign")
         self.assertIn(MAIN_PUSH, sign)
         self.assertIn("environment: release", sign)
         self.assertIn("secrets.VELLUM_RELEASE_KEY", sign)
         self.assertIn("vars.VELLUM_RELEASE_PUBLIC_KEY_SHA256", sign)
-        self.assertIn("github.event_name == 'workflow_dispatch'", job(BUILD, "package"))
+        self.assertIn("github.event_name == 'workflow_dispatch'", job(RELEASE, "package"))
         self.assertIn(MAIN_PUSH, job(RELEASE, "publish"))
         self.assertIn("contents: write", job(RELEASE, "publish"))
         self.assertIn("cancel-in-progress: false", RELEASE)
@@ -78,13 +95,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("run: python3 -B scripts/version.py check\n", RELEASE)
 
     def test_immutable_transfers_and_scoped_checkout_credentials(self):
-        for workflow in (TEST, BUILD, RELEASE, DISTRIBUTE):
+        for workflow in (TEST, RELEASE, DISTRIBUTE):
             self.assertIn("contents: read", workflow)
+        for workflow in (TEST, RELEASE, DISTRIBUTE, BUILD, SIMULATE):
             for action in re.findall(r"uses: (actions/\S+)", workflow):
                 self.assertRegex(action, r"^actions/[\w-]+@[a-f0-9]{40}$")
-            for step in re.split(r"^      - ", workflow, flags=re.M):
+            for step in re.split(r"^ {4,6}- ", workflow, flags=re.M):
                 if "uses: actions/download-artifact" in step:
-                    self.assertIn("artifact-ids: ${{ needs.", step)
+                    self.assertIn("artifact-ids: ${{ inputs.artifact-id" if workflow == SIMULATE
+                                  else "artifact-ids: ${{ needs.", step)
                     self.assertIn("digest-mismatch: error", step)
                     self.assertNotIn("run-id:", step)
                 if "uses: actions/upload-artifact" in step:
