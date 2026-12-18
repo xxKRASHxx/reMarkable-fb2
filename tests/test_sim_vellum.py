@@ -187,6 +187,41 @@ class Staging(TemporaryGuest):
             self.stage()
 
 
+class Overlay(TemporaryGuest):
+    def run_helper(self, *args, errors):
+        # Exercise the guest's retry policy without invoking host mount tools.
+        guest = (smoke_vellum.GUEST / "vellum-guest.sh").read_text()
+        helper = guest.split("<<'UMOUNT'\n", 1)[1].split("\nUMOUNT\n", 1)[0]
+        helper = helper.replace("/usr/bin/umount", "./fake")
+        fake = self.work / "fake"
+        fake.write_text("""#!/bin/sh
+echo "$*" >> calls
+read -r status message < next || exit 1
+sed -i.bak '1d' next
+echo "$message" >&2
+exit "$status"
+""")
+        fake.chmod(0o700)
+        (self.work / "next").write_text("".join(f"{s} {m}\n" for s, m in errors))
+        calls = self.work / "calls"
+        calls.write_text("")
+        result = subprocess.run(["sh", "-c", "sleep() { :; }\n" + helper, "umount", *args],
+                                cwd=self.work, capture_output=True, text=True)
+        return result.returncode, calls.read_text().splitlines()
+
+    def test_only_transient_overlay_busy_is_retried(self):
+        busy = "umount: /etc: target is busy."
+        retry = [(32, busy), (0, "")]
+        self.assertEqual(self.run_helper("-R", "/etc", errors=retry), (0, ["-R /etc"] * 2))
+        self.assertEqual(self.run_helper("-R", "/etc", errors=[(32, busy)] * 6),
+                         (32, ["-R /etc"] * 5))
+        for status, message in [(1, busy), (32, "permission denied"), (32, "other: target is busy.")]:
+            self.assertEqual(self.run_helper("-R", "/etc", errors=[(status, message)]),
+                             (status, ["-R /etc"]))
+        self.assertEqual(self.run_helper("-R", "/drive", errors=retry), (32, ["-R /drive"]))
+        self.assertEqual(self.run_helper("/etc", errors=retry), (32, ["/etc"]))
+
+
 class Console(TemporaryGuest):
     def setUp(self):
         super().setUp()

@@ -167,6 +167,30 @@ mount_state() {
     awk '$2 == "/" || $2 == "/etc" { split($4, options, ","); print $2, $3, options[1] }' /proc/mounts
 }
 
+# A reader can arrive after the /proc check, even between the package hook
+# and Vellum's marker write. Retry only util-linux's exact busy failure,
+# inside mount-rw. Neither the hook nor the transaction may be replayed.
+mkdir -m 700 /run/vellum-test
+cat > /run/vellum-test/umount <<'UMOUNT'
+#!/bin/sh
+if [ "$#" != 2 ] || [ "$1" != -R ] || [ "$2" != /etc ]; then
+    exec /usr/bin/umount "$@"
+fi
+export LC_ALL=C
+for attempt in 1 2 3 4; do
+    message=$(/usr/bin/umount "$@" 2>&1)
+    status=$?
+    if [ "$status" != 32 ] || [ "$message" != 'umount: /etc: target is busy.' ]; then
+        if [ -n "$message" ]; then printf '%s\n' "$message" >&2; fi
+        exit "$status"
+    fi
+    echo "$message Retrying unmount ($attempt/4)" >&2
+    sleep 0.2 || exit 1
+done
+exec /usr/bin/umount "$@"
+UMOUNT
+chmod 700 /run/vellum-test/umount
+
 wait_for_overlay() {
     # Both services periodically open /etc/ssl/certs. They can race not
     # just the APK hook but Vellum's second unmount for its re-enable marker.
@@ -182,6 +206,13 @@ wait_for_overlay() {
         sleep 1
     done
     return 1
+}
+
+with_overlay() {
+    wait_for_overlay
+    # apk resets PATH unless --preserve-env is set (implicit for purge).
+    # Pass only the disposable guest's command path and home to the CLI.
+    env -i HOME="$HOME" PATH="/run/vellum-test:/usr/sbin:/usr/bin:/sbin:/bin:$vellum_root/bin" "$@"
 }
 
 logged() {
@@ -369,8 +400,7 @@ if [[ $# == 0 ]]; then
     bootstrap
     mount_state > mounts
     test -s mounts
-    wait_for_overlay
-    vellum add --no-progress "$PWD/base.apk"
+    with_overlay vellum add --preserve-env --no-progress "$PWD/base.apk"
     running base.apk "$base_version"
     systemctl start mdm-agent
     shopt -s nullglob
@@ -454,8 +484,7 @@ echo "Drive receipt: $drive_uuid"
 # Adding a newer local APK invokes apk's upgrade transaction and hooks.
 previous=$invocation
 sha256sum -c artifacts.sha256
-wait_for_overlay
-vellum add --no-progress "$PWD/upgrade.apk"
+with_overlay vellum add --preserve-env --no-progress "$PWD/upgrade.apk"
 running upgrade.apk "$upgrade_version"
 test "$invocation" != "$previous"
 preserved
@@ -480,8 +509,7 @@ duplicate "$drive_uuid" "$drive_path"
 
 # Model an OS replacement: /home survives but the installed system unit,
 # enablement and Vellum marker are gone. Test both recovery and a repeat call.
-wait_for_overlay
-mount-rw
+with_overlay mount-rw
 systemctl disable --now fb2d
 test -f "$unit"
 rm "$unit" /etc/vellum/reenabled
@@ -492,8 +520,7 @@ preserved
 for pass in 1 2; do
     previous=$invocation
     echo "Vellum re-enable $pass"
-    wait_for_overlay
-    vellum reenable > reenable.log 2>&1
+    with_overlay vellum reenable > reenable.log 2>&1
     cat reenable.log
     # Vellum 0.3.3 can return success after a failed hook.
     if grep -q 'warning:' reenable.log; then false; fi
@@ -511,13 +538,11 @@ removed() {
     absent "$unit" /etc/systemd/system/multi-user.target.wants/fb2d.service "${owned[@]}"
 }
 
-wait_for_overlay
-vellum del remarkable-fb2
+with_overlay vellum del --preserve-env remarkable-fb2
 removed
 preserved
 sha256sum -c artifacts.sha256
-wait_for_overlay
-vellum add --no-progress "$PWD/upgrade.apk"
+with_overlay vellum add --preserve-env --no-progress "$PWD/upgrade.apk"
 running upgrade.apk "$upgrade_version"
 preserved
 
@@ -526,8 +551,7 @@ preserved
 ln -s "$ink" "$root/library/redirected.epub"
 ln -s "$library" "$root/staging/native"
 ln -s "$library/missing.epub" "$root/library/dangling.epub"
-wait_for_overlay
-vellum purge remarkable-fb2
+with_overlay vellum purge remarkable-fb2
 removed
 absent "$root" "$library/missing.epub"
 native_intact

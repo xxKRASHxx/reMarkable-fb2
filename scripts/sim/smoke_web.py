@@ -121,7 +121,7 @@ def check(port, epub=None):
 
 
 def timeout(*_):
-    raise TimeoutError("Disposable smoke test exceeded four minutes")
+    raise TimeoutError("Disposable web smoke test phase exceeded four minutes")
 
 
 def main():
@@ -144,6 +144,9 @@ def main():
                 if line.startswith("Stock web interface ready: "):
                     if work is None:
                         raise RuntimeError("Native launcher did not identify a disposable guest")
+                    # Cold QEMU startup can consume nearly the whole alarm.
+                    # Keep the individual HTTP timeouts independent of boot.
+                    signal.alarm(240)
                     create_folders(work)
                     check(urlsplit(line.split()[-1]).port, args.epub)
                     break
