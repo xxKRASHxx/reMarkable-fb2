@@ -72,9 +72,31 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("uses: ./.github/actions/build", job(TEST, "build"))
         for name in ("package", "sign"):
             self.assertIn("uses: ./.github/actions/build", job(RELEASE, name))
-        for name, needs in (("package", "version"), ("sign", "version"), ("publish", "prepare")):
+        for name, needs in (("package", "version"), ("sign", "version")):
             self.assertIn("needs: " + needs, job(RELEASE, name))
             self.assertNotIn("always()", job(RELEASE, name))
+
+    def test_publish_ignores_only_the_skipped_disposable_build(self):
+        publisher = job(RELEASE, "publish")
+        self.assertIn("needs: [sign, integration, prepare]", publisher)
+        self.assertIn(
+            "if: >- ${{ !cancelled() && github.event_name == 'push' && "
+            "github.ref == 'refs/heads/main' && needs.sign.result == 'success' && "
+            "needs.integration.result == 'success' && needs.prepare.result == 'success' }}",
+            " ".join(publisher.split()),
+        )
+
+    def test_release_retry_is_scoped_to_a_workflow_only_repair(self):
+        version = job(RELEASE, "version")
+        self.assertNotIn("Release-Retry", TEST)
+        self.assertIn("trailers:key=Release-Retry,valueonly", version)
+        self.assertIn('test "$retry" = "$BASE"', version)
+        self.assertIn('test "$(git log -1 --format=%P)" = "$BASE"', version)
+        self.assertIn('git diff --quiet "$BASE" HEAD -- .', version)
+        self.assertEqual(re.findall(r"':\(exclude\)([^']+)'", version),
+                         [".github/workflows/release.yml", "tests/test_release_workflows.py"])
+        self.assertLess(version.index('BASE=$(git rev-parse "$BASE^1")'),
+                        version.index('make version-check BASE="$BASE"'))
 
     def test_only_protected_main_signs_and_only_publisher_writes(self):
         combined = TEST + BUILD + SIMULATE + RELEASE + DISTRIBUTE
@@ -87,7 +109,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("secrets.VELLUM_RELEASE_KEY", sign)
         self.assertIn("vars.VELLUM_RELEASE_PUBLIC_KEY_SHA256", sign)
         self.assertIn("github.event_name == 'workflow_dispatch'", job(RELEASE, "package"))
-        self.assertIn(MAIN_PUSH, job(RELEASE, "publish"))
         self.assertIn("contents: write", job(RELEASE, "publish"))
         self.assertIn("cancel-in-progress: false", RELEASE)
         self.assertIn("github.event.before", job(RELEASE, "version"))

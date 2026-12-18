@@ -33,6 +33,17 @@ jobs:
           BASE: ${{ github.event.before }}
         run: |
           git cat-file -e "$BASE^{commit}"
+          # A workflow-only repair may retry its unpublished parent. Compare
+          # against the original version bump, keeping the remote tag check.
+          retry=$(git log -1 --format='%(trailers:key=Release-Retry,valueonly)')
+          if [ -n "$retry" ]; then
+            test "$retry" = "$BASE"
+            test "$(git log -1 --format=%P)" = "$BASE"
+            git diff --quiet "$BASE" HEAD -- . \
+              ':(exclude).github/workflows/release.yml' \
+              ':(exclude)tests/test_release_workflows.py'
+            BASE=$(git rev-parse "$BASE^1")
+          fi
           if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
             python3 -B scripts/version.py check --base "$BASE" --allow-tag-at "$GITHUB_SHA"
           else
@@ -150,8 +161,15 @@ jobs:
 
   publish:
     name: Publish the GitHub Release
-    needs: prepare
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [sign, integration, prepare]
+    # The disposable build is skipped on main. Avoid the implicit success()
+    # across all ancestors and require the release path to pass explicitly.
+    if: >-
+      ${{ !cancelled() &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          needs.sign.result == 'success' &&
+          needs.integration.result == 'success' &&
+          needs.prepare.result == 'success' }}
     permissions:
       contents: write
     runs-on: ubuntu-24.04
