@@ -10,6 +10,11 @@ files=(
 	scripts/{native-register.sh,native-folder.jq,notices.sh}
 	third-party/{musl-COPYRIGHT,compiler-rt-CREDITS,compiler-rt-LICENSE,libunwind-LICENSE}
 )
+if [[ $1 == --list ]]; then
+	printf '%s\n' "${files[@]}"
+	exit
+fi
+[[ $1 =~ ^remarkable-fb2-[0-9][0-9a-z._]*$ ]] || { echo "Invalid package version" >&2; exit 1; }
 # Snapshot in the container: simultaneous reads through different VirtioFS
 # mounts can otherwise trigger GNU tar's "file changed as we read it".
 stage=$(mktemp -d /tmp/fb2-source.XXXXXX)

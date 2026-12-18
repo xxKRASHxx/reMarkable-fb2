@@ -1,6 +1,5 @@
 """Stage My files on a stopped simulator or a disposable Paper Pro."""
 
-import argparse
 from datetime import datetime
 import errno
 import filecmp
@@ -10,11 +9,8 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
-import shlex
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tarfile
@@ -25,9 +21,10 @@ from xml.etree import ElementTree
 import zipfile
 import zlib
 
+from . import GUEST, ROOT, SCRIPTS, SOURCE
+from .emulator import home_partition
 
-SOURCE = Path(__file__).resolve().parents[1] / "device-files"
-SCRIPTS = Path(__file__).resolve().parent
+
 FORMATS = {".pdf", ".epub"}
 LIBRARY = Path("/root/.local/share/remarkable/xochitl")
 PRIVATE = Path("/root/.local/share/remarkable-fb2")
@@ -37,7 +34,6 @@ ASSETS = {
     "librarian-aarch64.so": "40c07675f03dd0c83825c46d311be0c54c71bd3e61bca51657e992033f1a0237",
     "jq-linux-arm64": "6bc62f25981328edd3cfcfe6fe51b073f2d7e7710d7ef7fcdac28d4e384fc3d4",
 }
-QEMU_IMG = Path("qemu/build/qemu-img")
 
 
 def identifier(relative, digest=""):
@@ -181,10 +177,10 @@ def backup_for_retirement(disk):
 
 
 def native_available(required=False, reference_only=False):
-    files = [SCRIPTS.parent / "target" / name for name in ASSETS]
+    files = [ROOT / "target" / name for name in ASSETS]
     if not reference_only:
-        files.extend(SCRIPTS.parent / "dist" / name for name in ("fb2d", "fb2-convert"))
-    missing = [p.name for p in files if not p.is_file()]
+        files.extend(ROOT / "dist" / name for name in ("fb2d", "fb2-convert"))
+    missing = [p.name for p in files if p.is_symlink() or not p.is_file() or not p.stat().st_size]
     if missing:
         message = f"Native FB2 unavailable (missing {', '.join(missing)}); see docs/simulator.md"
         if required:
@@ -194,12 +190,17 @@ def native_available(required=False, reference_only=False):
     return True
 
 
+def checked_asset(name, expected):
+    path = ROOT / "target" / name
+    if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError(f"Missing asset or wrong SHA-256 for {name}")
+    return path
+
+
 def check_assets():
-    target = SCRIPTS.parent / "target"
     for name, expected in ASSETS.items():
-        if hashlib.sha256((target / name).read_bytes()).hexdigest() != expected:
-            raise ValueError(f"Wrong SHA-256 for {name}")
-    return target
+        checked_asset(name, expected)
+    return ROOT / "target"
 
 
 def stage_native(home, *, reference_only=False):
@@ -219,17 +220,17 @@ def stage_native(home, *, reference_only=False):
                 shutil.copyfileobj(src, out)
     shutil.copyfile(target / "librarian-aarch64.so", extensions / "librarian-aarch64.so")
     shutil.copyfile(target / "jq-linux-arm64", native / "jq")
-    for name in ("native-guest.sh", "native-folder.jq"):
-        shutil.copyfile(SCRIPTS / name, native / name)
+    shutil.copyfile(GUEST / "native-guest.sh", native / "native-guest.sh")
+    shutil.copyfile(SCRIPTS / "native-folder.jq", native / "native-folder.jq")
     shutil.copyfile(SCRIPTS / "native-register.sh", native / "librarian.sh")
-    shutil.copyfile(SCRIPTS / "sim-register.sh", native / "native-register.sh")
+    shutil.copyfile(GUEST / "sim-register.sh", native / "native-register.sh")
     (native / ".simulator").touch()
     if reference_only:
         (native / ".reference-only").touch()
         shutil.copyfile(SOURCE / "SampleEPUB.epub", native / "SampleEPUB.epub")
     else:
         for name in ("fb2d", "fb2-convert"):
-            shutil.copyfile(SCRIPTS.parent / "dist" / name, native / name)
+            shutil.copyfile(ROOT / "dist" / name, native / name)
         (native / ".fb2-enabled").touch()
         private = home / PRIVATE.relative_to("/")
         for folder in (private, private / "staging", private / "inbox"):
@@ -328,46 +329,6 @@ def populate(source, home, *, koreader=False, seeded=None):
         entry.with_suffix(".metadata").write_text(json.dumps(metadata))
         print(f"My files/{relative}")
     return entries
-
-
-def home_partition(disk):
-    """Paper Pro uses GPT; rM2 uses MBR p4 and rM1 uses logical p7."""
-    with disk.open("rb") as stream:
-        mbr = stream.read(512)
-        header = stream.read(512)
-        if mbr[510:] != b"\x55\xaa":
-            raise ValueError("Invalid simulator partition table")
-        if header.startswith(b"EFI PART"):
-            sector, count, stride = struct.unpack_from("<QII", header, 72)
-            stream.seek(sector * 512)
-            for _ in range(count):
-                entry = stream.read(stride)
-                if entry[56:128].decode("utf-16-le").rstrip("\0") == "home":
-                    start, end = struct.unpack_from("<QQ", entry, 32)
-                    size = end - start + 1
-                    break
-            else:
-                raise ValueError("Missing GPT home partition")
-        else:
-            start, size = struct.unpack_from("<II", mbr, 502)
-            if mbr[498] in (0x05, 0x0F):
-                base = start
-                for number in (5, 6, 7):
-                    stream.seek(start * 512)
-                    ebr = stream.read(512)
-                    if ebr[510:] != b"\x55\xaa":
-                        raise ValueError("Invalid extended partition table")
-                    if number == 7:
-                        delta, size = struct.unpack_from("<II", ebr, 454)
-                        start += delta
-                    else:
-                        start = base + struct.unpack_from("<I", ebr, 470)[0]
-        if start and size > 0 and (start + size) * 512 <= disk.stat().st_size:
-            stream.seek(start * 512 + 1024)
-            sb = stream.read(136)
-            if sb[56:58] == b"\x53\xef" and sb[120:136].rstrip(b"\0") == b"home":
-                return start * 512, size * 512
-    raise ValueError("Missing or invalid ext4 home partition")
 
 
 def sparse_copy(src, dst, start, offset, length):
@@ -531,7 +492,7 @@ def update_home(work, image, debugfs, native, *, backup=None):
         write(manifest, index)
     # Keep the relay outside the library, and avoid rewriting unchanged disks.
     guest = work / ".sim-web.sh"
-    shutil.copyfile(SCRIPTS / "web-guest.sh", guest)
+    shutil.copyfile(GUEST / "web-guest.sh", guest)
     if not exists("/.sim-web.sh") or not matches("/.sim-web.sh", guest):
         write("/.sim-web.sh", guest, "0100700")
     if not commands:
@@ -577,13 +538,13 @@ def check_home_copy(image, fsck, debugfs):
     print("Separated legacy fb2d and crash dump blocks on the verified copy")
 
 
-def sync(name, native):
+def sync(checkout, name, native):
     # Use the same e2fsprogs discovery as the pinned emulator, including Homebrew.
-    sys.path.insert(0, str(Path.cwd()))
     from eink_emulator.images.common import find_tool
+    from eink_emulator.qemu import QEMU_IMG
     from eink_emulator.storage import open_files, storage_lock
 
-    disk = Path("machines") / name / "disk.qcow2"
+    disk = checkout / "machines" / name / "disk.qcow2"
     if disk.is_symlink() or not disk.is_file():
         sys.exit(f"Expected a stopped simulator disk at {disk}")
     debugfs = find_tool("debugfs")
@@ -625,71 +586,3 @@ def sync(name, native):
             os.link(disk, backup)
         replacement.replace(disk)
         print(f"{name}: updated My files")
-
-
-def temporary_command(work, mke2fs, name="paperpro"):
-    """Build a throwaway disk from the staged home tree and return its QEMU command."""
-    shutil.copyfile(SCRIPTS / "web-guest.sh", work / "home/.sim-web.sh")
-    # Only use the immutable firmware base. Never open the saved disk for writing.
-    machine = json.loads((Path("machines") / name / "machine.json").read_text())
-    disk = work / "session.raw"
-    subprocess.run(["qemu/build/qemu-img", "convert", "-f", "qcow2", "-O", "raw",
-                    machine["base"], disk], check=True)
-    offset, length = home_partition(disk)
-    # Match the emulator's ext4 feature set. Bound the filesystem to home so
-    # mke2fs cannot overwrite the backup GPT at the end of the sparse disk.
-    subprocess.run([
-        mke2fs, "-q", "-F", "-t", "ext4", "-b", "4096", "-L", "home",
-        "-O", "none,has_journal,filetype,extents,sparse_super,large_file,uninit_bg,dir_nlink,extra_isize",
-        "-E", f"offset={offset}", "-d", work / "home", disk, str(length // 4096),
-    ], check=True)
-
-    # Reuse the pinned emulator's firmware, board, console and display options.
-    command = shlex.split(subprocess.check_output(
-        ["./eink", "run", name, "--dry-run"], text=True))
-    command[command.index("-name") + 1] = "device-files"
-    drives = [i + 1 for i, arg in enumerate(command) if arg == "-drive"]
-    if len(drives) != 1 or "disk.qcow2" not in command[drives[0]]:
-        raise ValueError("Unexpected emulator disk arguments")
-    index = {"paperpro": 0, "remarkable1": 1, "remarkable2": 2}[name]
-    command[drives[0]] = f"file={str(disk).replace(',', ',,')},if=sd,index={index},format=raw"
-    if sys.platform == "darwin":
-        command[command.index("-display") + 1] = "cocoa,show-cursor=on,zoom-to-fit=on"
-    return [*command, "-qmp", f"unix:{work / 'qmp.sock'},server=on,wait=off"]
-
-
-def launch_web(work, command, **options):
-    runpy.run_path(str(SCRIPTS / "sim-web.py"))["launch_web"](work, command, **options)
-
-
-def launch(work, mke2fs):
-    home = work / "home"
-    native = native_available()
-    if native:
-        (stage_native(home) / ".disposable").touch()
-    populate(SOURCE, home, seeded=set() if native else None)
-    command = temporary_command(work, mke2fs)
-    print(f"Temporary Paper Pro, QMP: {work / 'qmp.sock'}")
-    launch_web(work, command)
-
-
-if __name__ == "__main__":
-    if not SOURCE.is_dir():
-        sys.exit(f"Missing sample directory: {SOURCE}")
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("machine", nargs="?", choices=["paperpro", "remarkable1", "remarkable2"])
-    parser.add_argument("--require-native", action="store_true")
-    parser.add_argument("--check-assets", action="store_true")
-    parser.add_argument("--temporary", metavar="MKE2FS")
-    args = parser.parse_args()
-    if args.check_assets:
-        check_assets()
-    elif args.temporary:
-        with tempfile.TemporaryDirectory(prefix="device-files-", dir=Path.cwd().parent) as tmp:
-            launch(Path(tmp), args.temporary)
-    elif args.machine:
-        if args.require_native and args.machine != "paperpro":
-            parser.error("Native import requires Paper Pro")
-        sync(args.machine, args.machine == "paperpro" and native_available(args.require_native))
-    else:
-        parser.error("Specify a saved machine or --temporary")

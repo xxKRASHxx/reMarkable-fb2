@@ -128,7 +128,10 @@ EOF
             done
             test "$i" -lt 90
             if test -f demo.fb2.sha256; then check_demo; fi
-            systemctl is-active --quiet native-fb2d
+            systemctl is-active --quiet native-fb2d || {
+                systemctl show native-fb2d xochitl -p Id -p ActiveState -p Result -p ExecMainStatus
+                false
+            }
             touch /run/fb2-ready
         fi
         echo NATIVE_READY

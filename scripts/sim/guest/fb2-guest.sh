@@ -1,5 +1,5 @@
 #!/bin/bash
-# Staged only on a throwaway simulator disk by sim-fb2.py.
+# Staged only on a throwaway simulator disk by scripts.sim koreader.
 set -eu
 cd /home/root/xovi
 test -f .fb2-simulator

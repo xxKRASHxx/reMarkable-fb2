@@ -1,11 +1,10 @@
-"""Run with python3 -B scripts/test_sim_web.py. No browser or running tablet required."""
+"""No browser or running tablet required."""
 
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import socket
 import subprocess
@@ -16,9 +15,9 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
+from scripts.sim import GUEST, ROOT, web
 
-SCRIPTS = Path(__file__).resolve().parent
-WEB = runpy.run_path(str(SCRIPTS / "sim-web.py"))
+
 UUID = "12345678-aaaa-bbbb-cccc-0123456789ab"
 FOLDER = "ffeeddcc-bbaa-9988-7766-554433221100"
 ORIGIN = "http://127.0.0.1:8088"
@@ -45,8 +44,8 @@ class Web(unittest.TestCase):
                f"Content-Length: {len(body) if length is None else length}\r\n\r\n")
         stream = Mock()
         stream.makefile.return_value = io.BytesIO(raw.encode() + body)
-        with patch.object(WEB["Handler"], "log_message"):
-            WEB["Handler"](stream, ("127.0.0.1", 8000), self.server)
+        with patch.object(web.Handler, "log_message"):
+            web.Handler(stream, ("127.0.0.1", 8000), self.server)
         return int(stream.sendall.call_args_list[0].args[0].split()[1])
 
     def test_root_and_nested_destinations(self):
@@ -92,36 +91,32 @@ class Web(unittest.TestCase):
         ]:
             self.assertEqual(self.post(body, UUID, extra + "\r\n"), status)
         self.assertEqual(self.post(body, UUID, length=len(body) + 1), 400)
-        self.assertEqual(self.post(body, UUID, length=WEB["MAX_UPLOAD"] + 1), 413)
+        self.assertEqual(self.post(body, UUID, length=web.MAX_UPLOAD + 1), 413)
         self.assertEqual(self.post(body, UUID, path="/upload/fb2"), 404)
         self.assertEqual(self.relay.mock_calls, [])
 
     def test_overlay_requires_exact_digest_and_one_hook(self):
-        overlay = WEB["web_overlay"]
-        stock = WEB["IMPORT_HOOK"]
+        overlay = web.web_overlay
+        stock = web.IMPORT_HOOK
         self.relay.exchange.return_value = (200, {}, stock)
         self.assertIsNone(overlay(self.relay))
-        with patch.dict(overlay.__globals__, STOCK_JS=hashlib.sha256(stock).hexdigest()):
+        with patch.object(web, "STOCK_JS", hashlib.sha256(stock).hexdigest()):
             self.assertIn(b"useWebImport", overlay(self.relay)[2])
         self.relay.exchange.return_value = (200, {}, stock * 2)
-        with patch.dict(overlay.__globals__, STOCK_JS=hashlib.sha256(stock * 2).hexdigest()):
+        with patch.object(web, "STOCK_JS", hashlib.sha256(stock * 2).hexdigest()):
             self.assertIsNone(overlay(self.relay))
-
-    @unittest.skipUnless(shutil.which("node"), "JS callback test needs Node")
-    def test_mixed_picker_and_drop(self):
-        subprocess.run(["node", SCRIPTS / "test_web_import.js"], check=True)
 
     def test_bad_reply_disables_replay(self):
         serial = Mock()
         serial.makefile.return_value = io.BytesIO(b"SEND\nHTTP 5 " + b"0" * 64 + b"\nlost")
-        relay = WEB["Relay"](serial)
+        relay = web.Relay(serial)
         for _ in range(2):
             with self.assertRaises(OSError):
                 relay.submit("Book.fb2", "", SOURCE)
         self.assertEqual(serial.sendall.call_count, 2)
 
     def test_wrong_receipt_is_not_success(self):
-        relay = WEB["Relay"](Mock())
+        relay = web.Relay(Mock())
         for invalid in [b"not JSON", b'{"sha256":"unrelated"}',
                         json.dumps({"sha256": hashlib.sha256(SOURCE).hexdigest(),
                                     "originalFormat": "epub", "targetFormat": "epub"}).encode()]:
@@ -159,7 +154,7 @@ class Guest(unittest.TestCase):
         }))
         self.original.write_bytes(SOURCE)
         self.link.symlink_to("../../remarkable/xochitl/" + self.epub.name)
-        shutil.copyfile(SCRIPTS.parent / "device-files/SampleEPUB.epub", self.epub)
+        shutil.copyfile(ROOT / "device-files/SampleEPUB.epub", self.epub)
         self.epub.with_suffix(".content").write_text('{"fileType":"epub"}')
         self.document()
         self.folder()
@@ -180,7 +175,7 @@ class Guest(unittest.TestCase):
         return status, json.loads(data)
 
     def guest(self):
-        script = (SCRIPTS / "web-guest.sh").read_text()
+        script = (GUEST / "web-guest.sh").read_text()
         # Never execute boot, stty or system setup. Substitute only guest-specific
         # paths, Linux stat flags and delays/global sync for this desktop test.
         functions = script[script.index("fb2_ready()"):script.index("# Charger ADC")]
@@ -197,7 +192,7 @@ class Guest(unittest.TestCase):
             process = subprocess.Popen(["bash", "-c", program], cwd=self.root, stdin=guest, stdout=guest)
         self.addCleanup(process.wait, timeout=5)
         self.addCleanup(host.close)
-        relay = WEB["Relay"](host)
+        relay = web.Relay(host)
         self.addCleanup(relay.stream.close)
         return relay
 

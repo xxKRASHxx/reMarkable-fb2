@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(path.join(__dirname, "web-import.js"), "utf8");
+const source = fs.readFileSync(path.join(__dirname, "../scripts/sim/web-import.js"), "utf8");
 const folder = "ffeeddcc-bbaa-9988-7766-554433221100";
 const native = [], requests = [], messages = [], refreshes = [];
 const state = {currentFolder: folder, loadCurrentFolderDocuments: id => refreshes.push(id)};

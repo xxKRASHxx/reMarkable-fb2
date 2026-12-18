@@ -1,21 +1,46 @@
-"""Stage a disposable KOReader handoff test with local web access."""
-import argparse
-import hashlib
+"""Stage the local samples and extensions for each disposable demo."""
+
 import json
-import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
-import sys
-import tempfile
+
+from . import GUEST, ROOT, files
 
 
-ROOT = Path(__file__).resolve().parents[1]
-STAGE = runpy.run_path(str(ROOT / "scripts/device-files.py"))
+def stock(work):
+    samples = work / "samples"
+    (samples / "Books").mkdir(parents=True)
+    shutil.copyfile(ROOT / "device-files/SampleEPUB.epub", samples / "Reference.epub")
+    files.populate(samples, work / "home")
+
+
+def native(work, *, offline=None, reference_only=False):
+    home = work / "home"
+    user = home / "root"
+    user.mkdir(parents=True)
+    reference = ROOT / "device-files/SampleEPUB.epub"
+    if offline:
+        # Rendering control only. Populate an empty tree before the guest exists.
+        samples = work / "samples"
+        samples.mkdir()
+        shutil.copyfile(reference, samples / reference.name)
+        shutil.copyfile(offline, samples / "Converted.epub")
+        files.populate(samples, home)
+        return
+
+    native = files.stage_native(home, reference_only=reference_only)
+    (native / ".disposable").touch()
+    if not reference_only:
+        seeded = set()
+        for path in (reference, ROOT / "device-files/SampleFB2.fb2"):
+            digest = files.stage_seed(home, path, Path(path.name), seeded, "demo")
+            (native / f"demo{path.suffix}.sha256").write_text(digest + "\n")
+
+
 ARCHIVES = {
     "aarch64": [
-        ("xovi-aarch64.tar.gz", "32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27"),
+        ("xovi-aarch64.tar.gz", files.ASSETS["xovi-aarch64.tar.gz"]),
         ("appload-aarch64.zip", "032e3f2c57a004aba4425894758e4b542c67590efd222e3b3d5141124c45e84d"),
         ("koreader-remarkable-aarch64-v2026.07.1.zip", "d1de77b7c6bad07875e12306481ca35d62470a6ceb414580aadf9eb79dba8cd7"),
     ],
@@ -28,11 +53,11 @@ ARCHIVES = {
 
 
 def patch(books):
-    template = (ROOT / "scripts/fb2-open.qmd").read_text()
+    template = (GUEST / "fb2-open.qmd").read_text()
     return template.replace("__FB2_IDS__", json.dumps(books))
 
 
-def stage(work, name):
+def koreader(work, name):
     home = work / "home"
     samples = work / "samples"
     samples.mkdir()
@@ -45,22 +70,16 @@ def stage(work, name):
         '</description><body><section><title><p>Mountain Test</p></title>'
         '<p>Book two. Snow on the summit.</p></section></body></FictionBook>'
     )
-    entries = STAGE["populate"](samples, home, koreader=True)
+    entries = files.populate(samples, home, koreader=True)
     books = [key for key, path in entries.items() if path.endswith(".fb2")]
     print("FB2 UUIDs:", *books)
     arch = "aarch64" if name == "paperpro" else "arm32"
-    archives = []
-    for filename, digest in ARCHIVES[arch]:
-        path = ROOT / "target" / filename
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError(f"Wrong SHA-256 for {path}")
-        archives.append(path)
-    xovi, appload, reader = archives
+    xovi, appload, reader = (files.checked_asset(*asset) for asset in ARCHIVES[arch])
     user = home / "root"
     subprocess.run(["tar", "-xzf", xovi, "-C", user], check=True)
     base = user / "xovi"
     (base / ".fb2-simulator").touch()
-    shutil.copyfile(ROOT / "scripts/fb2-guest.sh", user / "fb2-guest.sh")
+    shutil.copyfile(GUEST / "fb2-guest.sh", user / "fb2-guest.sh")
     (base / "exthome/qt-resource-rebuilder/fb2.qmd").write_text(patch(books))
     apps = base / "exthome/appload"
     apps.mkdir()
@@ -73,23 +92,3 @@ def stage(work, name):
     (apps / "koreader/settings.reader.lua").write_text(
         'return { document_metadata_folder = "dir", language = "en_US" }\n'
     )
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("name", choices=["paperpro", "remarkable1", "remarkable2"])
-    parser.add_argument("--headless", action="store_true")
-    args = parser.parse_args()
-    os.chdir(Path(os.getenv("REMARKABLE_FB2_STATE", "/var/tmp/remarkable-fb2")) / "eink-emulator")
-    sys.path.insert(0, str(Path.cwd()))
-    from eink_emulator.images.common import find_tool
-    with tempfile.TemporaryDirectory(dir=Path.cwd().parent, prefix="fb2-") as tmp:
-        work = Path(tmp)
-        print(f"Temporary guest: {work}", flush=True)
-        stage(work, args.name)
-        command = STAGE["temporary_command"](work, find_tool("mke2fs"), args.name)
-        STAGE["launch_web"](work, command, mode="koreader", headless=args.headless)
-
-
-if __name__ == "__main__":
-    main()

@@ -4,6 +4,7 @@ set -euo pipefail
 cd /home/root/native
 test -f .simulator
 test -f /run/native-import
+# shellcheck source=scripts/native-register.sh
 source ./librarian.sh
 jq=./jq
 resolver=native-folder.jq

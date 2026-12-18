@@ -5,7 +5,6 @@ import io
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import tempfile
@@ -14,9 +13,9 @@ from unittest.mock import Mock, patch
 import uuid
 import zipfile
 
+from scripts.sim import SCRIPTS, files
 
-SCRIPTS = Path(__file__).resolve().parent
-STAGE = runpy.run_path(str(SCRIPTS / "device-files.py"))
+
 BOOK = "1c8aea240cac775ae71e61ccf6c579730ef73b7898890793fef0d83e0dbb6f39"
 
 
@@ -28,16 +27,16 @@ class Scratch(unittest.TestCase):
         self.home = self.work / "home"
         self.source = self.work / "samples"
         self.source.mkdir()
-        self.private = self.home / STAGE["PRIVATE"].relative_to("/")
-        self.library = self.home / STAGE["LIBRARY"].relative_to("/")
+        self.private = self.home / files.PRIVATE.relative_to("/")
+        self.library = self.home / files.LIBRARY.relative_to("/")
 
 
 class Staging(Scratch):
     def test_raw_fb2_is_koreader_only(self):
         (self.source / "Book.fb2").write_bytes(b"book")
-        self.assertFalse(STAGE["populate"](self.source, self.home))
+        self.assertFalse(files.populate(self.source, self.home))
         self.assertFalse(list(self.library.iterdir()))
-        entries = STAGE["populate"](self.source, self.work / "koreader", koreader=True)
+        entries = files.populate(self.source, self.work / "koreader", koreader=True)
         self.assertEqual(list(entries.values()), ["Book.fb2"])
 
     def test_preserve_path_and_seed_once(self):
@@ -49,7 +48,7 @@ class Staging(Scratch):
         staging = self.private / "staging"
         staging.mkdir(parents=True)
         seeded = set()
-        STAGE["populate"](self.source, self.home, seeded=seeded)
+        files.populate(self.source, self.home, seeded=seeded)
         self.assertFalse(list(self.library.glob("*.fb2")))
         submission, = staging.iterdir()
         self.assertEqual((submission / "payload").read_bytes(), b"book")
@@ -57,7 +56,7 @@ class Staging(Scratch):
             "originalName": "Автор.FB2", "destination": "Books/Fiction", "source": "local"})
         self.assertEqual(seeded, {hashlib.sha256(b"book").hexdigest()})
         shutil.rmtree(submission)
-        STAGE["stage_seed"](self.home, folder / "Автор.FB2", Path("Renamed.fb2"), seeded)
+        files.stage_seed(self.home, folder / "Автор.FB2", Path("Renamed.fb2"), seeded)
         self.assertEqual(list(staging.iterdir()), [])
 
     def test_invalid_sources_never_publish(self):
@@ -68,39 +67,12 @@ class Staging(Scratch):
         for size in (0, 64 * 1024 * 1024 + 1):
             os.truncate(path, size)
             with self.assertRaises(ValueError):
-                STAGE["stage_seed"](self.home, path, Path(path.name), set())
+                files.stage_seed(self.home, path, Path(path.name), set())
         path.write_bytes(b"book")
         os.link(path, self.source / "linked.fb2")
         with self.assertRaises(ValueError):
-            STAGE["stage_seed"](self.home, path, Path(path.name), set())
+            files.stage_seed(self.home, path, Path(path.name), set())
         self.assertEqual(list(staging.iterdir()), [])
-
-    def test_stopped_disk_refresh_preserves_legacy_and_seed_history(self):
-        tools = os.pathsep.join([os.environ["PATH"], "/opt/homebrew/opt/e2fsprogs/sbin",
-                                 "/usr/local/opt/e2fsprogs/sbin"])
-        debugfs = shutil.which("debugfs", path=tools)
-        mkfs = shutil.which("mke2fs", path=tools)
-        if not debugfs or not mkfs or not STAGE["native_available"]():
-            self.skipTest("requires e2fsprogs and native assets")
-        shutil.copy(STAGE["SOURCE"] / "SampleFB2.fb2", self.source)
-        entries = STAGE["populate"](self.source, self.home, koreader=True)
-        (self.home / ".device-files.json").write_text(json.dumps(entries))
-        legacy, = self.library.glob("*.metadata")
-        image = self.work / "scratch.img"
-        subprocess.run([mkfs, "-q", "-F", "-t", "ext4", "-d", self.home, image, "64M"],
-                       check=True)
-
-        def read(path):
-            return subprocess.check_output([debugfs, "-R", f"cat {path}", image],
-                                           stderr=subprocess.DEVNULL)
-
-        for index in range(2):
-            stage = self.work / f"stage-{index}"
-            stage.mkdir()
-            self.assertEqual(STAGE["update_home"](stage, image, debugfs, True), index == 0)
-            self.assertEqual(read(STAGE["LIBRARY"] / legacy.name), legacy.read_bytes())
-            self.assertEqual(json.loads(read("/.device-files.json")), entries)
-            self.assertIn(BOOK, json.loads(read("/.fb2-seeds.json")))
 
 
 class LegacyRetirement(Scratch):
@@ -112,12 +84,11 @@ class LegacyRetirement(Scratch):
                                  "/usr/local/opt/e2fsprogs/sbin"])
         self.debugfs = shutil.which("debugfs", path=tools)
         self.mkfs = shutil.which("mke2fs", path=tools)
-        if not self.debugfs or not self.mkfs:
-            self.skipTest("requires e2fsprogs")
+        self.assertTrue(self.debugfs and self.mkfs, "requires e2fsprogs")
         self.image = self.work / "scratch.img"
         self.sample = self.source / "SampleFB2.fb2"
-        shutil.copyfile(STAGE["SOURCE"] / self.sample.name, self.sample)
-        entries = STAGE["populate"](self.source, self.home, koreader=True)
+        shutil.copyfile(files.SOURCE / self.sample.name, self.sample)
+        entries = files.populate(self.source, self.home, koreader=True)
         self.old, = entries
         self.assertEqual(self.old, "d44339ba-ac59-53d8-b46a-9a6752dd3a21")
         self.manifest = self.home / ".device-files.json"
@@ -138,7 +109,7 @@ class LegacyRetirement(Scratch):
         self.link = self.receipt.with_suffix(".epub")
         self.link.symlink_to(f"../../remarkable/xochitl/{self.uid}.epub")
         self.replacement = self.library / f"{self.uid}.epub"
-        shutil.copyfile(STAGE["SOURCE"] / "SampleEPUB.epub", self.replacement)
+        shutil.copyfile(files.SOURCE / "SampleEPUB.epub", self.replacement)
         self.replacement.with_suffix(".metadata").write_text(
             '{"type":"DocumentType","parent":"","visibleName":"The Tide Post"}')
         self.replacement.with_suffix(".content").write_text('{"fileType":"epub"}')
@@ -159,12 +130,11 @@ class LegacyRetirement(Scratch):
         # The installer itself is exercised separately. Keep these tests
         # independent of external binaries and any developer's local books.
         def prepare(home):
-            (home / STAGE["PRIVATE"].relative_to("/") / "staging").mkdir(parents=True)
+            (home / files.PRIVATE.relative_to("/") / "staging").mkdir(parents=True)
 
-        update = STAGE["update_home"]
-        with patch.dict(update.__globals__, SOURCE=self.source, stage_native=prepare):
+        with patch.multiple(files, SOURCE=self.source, stage_native=prepare):
             with tempfile.TemporaryDirectory(dir=self.work) as tmp:
-                return update(Path(tmp), self.image, self.debugfs, True, backup=backup)
+                return files.update_home(Path(tmp), self.image, self.debugfs, True, backup=backup)
 
     def test_deferred_retirement_preserves_original_and_replacement(self):
         self.seeds.unlink()
@@ -184,7 +154,7 @@ class LegacyRetirement(Scratch):
         self.assertEqual(self.read(self.legacy), self.legacy.read_bytes())
         stopped = self.work / "stopped-copy"
         shutil.copyfile(self.image, stopped)
-        self.assertTrue(self.refresh(backup=lambda: STAGE["backup_for_retirement"](stopped)))
+        self.assertTrue(self.refresh(backup=lambda: files.backup_for_retirement(stopped)))
         backup, = self.work.glob("disk.before-fb2-retirement-*.qcow2")
         self.assertTrue(backup.samefile(stopped))
         expected = json.loads(self.legacy.read_bytes())
@@ -224,7 +194,7 @@ class LegacyRetirement(Scratch):
                     self.legacy.write_text('{"parent":"trash","type":"DocumentType"}')
                 self.build()
                 self.refresh(backup=lambda: self.fail("already deleted"))
-                self.assertNotIn(BOOK.encode(), self.inspect(f'ls -p {STAGE["PRIVATE"]}/staging'))
+                self.assertNotIn(BOOK.encode(), self.inspect(f'ls -p {files.PRIVATE}/staging'))
                 self.assertEqual(json.loads(self.read(self.seeds)), [BOOK])
                 self.assertEqual(self.read(self.manifest), self.manifest.read_bytes())
 
@@ -251,7 +221,7 @@ class LegacyRetirement(Scratch):
                 value = json.dumps(json.loads(old) | value).encode()
             path.write_bytes(value)
             self.build()
-            self.assertIsNone(STAGE["verified_legacy_demo"](self.inspect), path)
+            self.assertIsNone(files.verified_legacy_demo(self.inspect), path)
         finally:
             if old is None:
                 path.unlink()
@@ -280,13 +250,13 @@ class LegacyRetirement(Scratch):
         self.link.unlink()
         self.link.symlink_to("../../remarkable/xochitl/other.epub")
         self.build()
-        self.assertIsNone(STAGE["verified_legacy_demo"](self.inspect))
+        self.assertIsNone(files.verified_legacy_demo(self.inspect))
 
 
-@unittest.skipUnless(shutil.which("jq"), "requires host jq")
 class Registrar(Scratch):
     def setUp(self):
         super().setUp()
+        self.assertTrue(shutil.which("jq"), "requires host jq")
         self.library.mkdir(parents=True)
         vellum = self.home / "root/.vellum"
         self.bin = vellum / "bin"

@@ -1,0 +1,115 @@
+name: "Test: Run pull request checks"
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: "Test: Run Rust tests"
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        name: "Test: Check out the proposed merge"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: "Test: Run Rust tests"
+        run: make test
+
+  python:
+    name: "Test: Check Python adapters"
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - name: "Test: Check Python adapters"
+        run: make test-host
+
+  node:
+    name: "Test: Verify the Node import callback"
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - name: "Test: Verify the Node import callback"
+        run: make test-node
+
+  style:
+    name: "Test: Check formatting and Clippy"
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - name: "Test: Check formatting and Clippy"
+        run: make fmt-check clippy
+
+  notices:
+    name: "Test: Verify license notices"
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - name: "Test: Verify license notices"
+        run: make test-notices
+
+  version:
+    name: "Test: Check version and tag availability"
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    steps:
+      - name: "Test: Check out the merge and both parents"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: "Test: Require the latest main and an unused version"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse refs/remotes/origin/main)" = "$BASE"
+          git merge-base --is-ancestor "$BASE" "$PR_HEAD"
+          make version-check BASE="$BASE"
+
+  lint:
+    name: "Test: Lint the Vellum recipe"
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - name: "Test: Lint the Vellum recipe"
+        run: make package-lint
+
+  build:
+    name: "Build: Package and test ARM64"
+    needs: [version, lint]
+    uses: ./.github/workflows/build.yml
+
+  merge-gate:
+    name: "Test: ${{ github.event.pull_request.draft && 'Summarize draft tests' || 'Verify merge requirements' }}"
+    if: always()
+    needs: [rust, python, node, style, notices, version, lint, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: "Test: Require every applicable job to pass"
+        env:
+          PASSED: >-
+            ${{ needs.rust.result == 'success' &&
+                needs.python.result == 'success' &&
+                needs.node.result == 'success' &&
+                (github.event.pull_request.draft ||
+                 (needs.style.result == 'success' &&
+                  needs.notices.result == 'success' &&
+                  needs.version.result == 'success' &&
+                  needs.lint.result == 'success' &&
+                  needs.build.result == 'success')) }}
+        run: test "$PASSED" = true
