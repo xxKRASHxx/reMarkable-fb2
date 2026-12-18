@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 maintainer="xxKRASHxx <xxKRASHxx@users.noreply.github.com>"
 pkgname=remarkable-fb2
-pkgver=0.1.0_alpha
+pkgver=0.1.1_alpha
 pkgrel=0
 upstream_author="xxKRASHxx"
 category="utilities"
@@ -97,5 +97,5 @@ predeinstall() {
 }
 
 sha512sums="
-9493b382360864177de9c6b101e424c80728b5f3ff191aea41a88e02e95948726c48aa6f9b777f4543c92bf191290e9cca0e4396b5743a9f8534662477bcb423  remarkable-fb2-0.1.0_alpha.tar.gz
+9a2815d88ea14d14b260a480a2828cc2877b03207f66b86cf758e3aad5452404220025366757df88daba7fc785634d3079b0042550e1d56e25ac0e2bf24e7d58  remarkable-fb2-0.1.1_alpha.tar.gz
 "
