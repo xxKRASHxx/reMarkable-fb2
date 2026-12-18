@@ -35,6 +35,17 @@ if test -w /sys/power/wake_lock; then echo vellum-test > /sys/power/wake_lock; f
 # Keep guest kernel warnings from interleaving with serial evidence.
 echo 1 > /proc/sys/kernel/printk
 
+# On slow boots the login prompt precedes keystore initialization. Xochitl
+# can still be queued behind it with a 60s job timeout and an emergency
+# action on failure. We only need the UI when XOVI starts it in register().
+systemctl stop xochitl
+for ((i=0; i<60; i++)); do
+    if systemctl is-active --quiet keystore; then break; fi
+    if systemctl is-failed --quiet keystore; then break; fi
+    sleep 1
+done
+systemctl is-active keystore
+
 absent() {
     local path
     for path; do [[ ! -e $path && ! -L $path ]] || return 1; done

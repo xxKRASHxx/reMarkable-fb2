@@ -7,6 +7,11 @@ test "$0" = /home/.sim-web.sh
 [[ ${1:-} =~ ^(stock|native|koreader)$ ]]
 grep -qx 'IMG_VERSION="3.27.1.0"' /etc/os-release
 
+# Autosuspend can start as soon as the initial Xochitl job finishes.
+if test -w /sys/power/wake_lock; then
+    echo web-demo > /sys/power/wake_lock
+fi
+
 # The emulated gadget's carrier state varies by board. Give Xochitl an isolated, up
 # interface with the stock name and the USB address as its first IPv4.
 systemctl stop xochitl
@@ -23,9 +28,6 @@ ip link set lo name usb0
 ip link set usb0 up
 ip addr del 127.0.0.1/8 dev usb0
 ip addr add 10.11.99.1/27 dev usb0
-if test -w /sys/power/wake_lock; then
-    echo web-demo > /sys/power/wake_lock
-fi
 
 # Keep the existing settings and library on saved guests. Only change the
 # stock web preference, while Xochitl is stopped so it can't race the edit.
