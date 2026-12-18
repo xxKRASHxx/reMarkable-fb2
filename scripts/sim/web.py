@@ -94,23 +94,6 @@ def upload_part(body, boundary):
     return name, part[split + 4:]
 
 
-# #region agent log
-def reboot_trace(hypothesis, location, message, **data):
-    record = json.dumps(dict(sessionId="08af6f", runId=f"before-{os.getpid()}",
-                             hypothesisId=hypothesis, location=location, message=message,
-                             data=data, timestamp=time.time_ns() // 1_000_000))
-    path = Path(__file__).resolve().parents[2] / ".cursor/debug-08af6f.log"
-    try:
-        path.parent.mkdir(exist_ok=True)
-        with path.open("a") as out:
-            print(record, file=out)
-    except OSError:
-        pass
-    if os.environ.get("GITHUB_ACTIONS"):
-        print(record, flush=True)
-# #endregion
-
-
 class VellumBoot:
     """Consume each console line once. Never send input during a reboot."""
 
@@ -124,28 +107,6 @@ class VellumBoot:
         *lines, self.pending = (self.pending + chunk).split(b"\n")
         for raw in lines:
             line = raw.rstrip(b"\r").decode(errors="replace")
-            # #region agent log
-            if line.startswith(("U-Boot SPL ", "Reset cause:", "Starting kernel ...",
-                                "VELLUM_REBOOT ", "VELLUM_RESUMED ")):
-                reboot_trace("A", "web.py:receive", "Boot evidence", phase=self.phase,
-                             marker=line.split()[0], boot_changed=(
-                                 line.split()[-1] != self.boot_id if line.startswith("VELLUM_RESUMED ") else None))
-            elif re.fullmatch(r"TRACE_RESUME (entered|started|inputs|service|preserved)", line):
-                reboot_trace("B", "web.py:receive", "Guest checkpoint", checkpoint=line.split()[1])
-            elif line == "exec bash /home/root/vellum-test/vellum-guest.sh resume":
-                reboot_trace("B", "web.py:receive", "Resume command echoed")
-            elif line == "TRACE_RESUME same-boot":
-                reboot_trace("A", "web.py:receive", "Resume ran on original boot")
-            # #endregion
-            # #region agent log
-            if re.fullmatch(r"TRACE_OVERLAY (before|after)-add [\w .=:-]+", line):
-                reboot_trace("E,F,G", "web.py:receive", "Overlay snapshot", evidence=line)
-            elif line.endswith(("Unmounting /etc overlay...", "Mounts restored to normal state",
-                                "umount: /etc: target is busy.")):
-                reboot_trace("G", "web.py:receive", "Mount helper", event=line.strip()[-36:])
-            elif re.fullmatch(r"TRACE_OVERLAY failure [\w .=:-]+", line):
-                reboot_trace("E,F,G", "web.py:receive", "Overlay at failure", evidence=line)
-            # #endregion
             if (self.phase == "ready" or "WEB_FAILED" in line
                     or re.search(r"NATIVE_(?:READY|FAILED)|/home/root/native/|native-fb2d|sim-register\.sh", line)):
                 raise RuntimeError(f"Unexpected Vellum console output: {line}")
@@ -180,10 +141,6 @@ class VellumBoot:
             print("Resuming Vellum checks" if resume else "Testing signed Vellum packages offline", flush=True)
             command = b"exec bash /home/root/vellum-test/vellum-guest.sh"
             serial.sendall(command + (b" resume\r" if resume else b"\r"))
-            # #region agent log
-            reboot_trace("A", "web.py:receive", "Sent command at shell prompt",
-                         phase=self.phase, resume=resume)
-            # #endregion
             self.pending = b""
             self.phase = "resume confirmation" if resume else "reboot request"
             self.deadline = time.monotonic() + 600
@@ -247,13 +204,6 @@ def boot(serial, work, process, mode):
             serial.sendall(f"exec bash /home/.sim-web.sh {mode}\r".encode())
             sent = True
         if b"WEB_FAILED" in output:
-            # #region agent log
-            if mode == "native":
-                facts = re.findall(rb"^TRACE_UNIT (?:native-fb2d|xochitl|event) [\w= -]+\r?$",
-                                   output, re.M)
-                reboot_trace("H,I,J", "web.py:boot", "Native startup failure",
-                             units=[fact.decode().strip() for fact in facts])
-            # #endregion
             break
         ready = re.search(rb"WEB_READY( FB2)?\n", output)
         if ready:

@@ -1,13 +1,8 @@
 #!/bin/bash
 # Only staged in scripts.sim.smoke_vellum's fresh Paper Pro home.
-# #region agent log
-if [[ ${1:-} == resume ]]; then echo 'TRACE_RESUME entered'; fi
-# #endregion
 set -Eeuo pipefail
 failed() {
-    # #region agent log
-    if declare -F trace_overlay >/dev/null; then trace_overlay failure || :; fi
-    # #endregion
+    if declare -F mount_state >/dev/null; then mount_state || :; fi
     journalctl -b -u fb2d --no-pager || :
     echo "WEB_FAILED Vellum check at line $1"
 }
@@ -34,14 +29,6 @@ args=(--root "$root" --library "$library" --converter "$converter"
 uuid_re='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
 [[ $boot_id =~ $uuid_re ]]
-# #region agent log
-if [[ ${1:-} == resume ]]; then
-    echo 'TRACE_RESUME started'
-    if read -r original_boot < boot.id && [[ $original_boot == "$boot_id" ]]; then
-        echo 'TRACE_RESUME same-boot'
-    fi
-fi
-# #endregion
 grep -x 'IMG_VERSION="3.27.1.0"' /etc/os-release
 grep Ferrari /sys/devices/soc0/machine
 if test -w /sys/power/wake_lock; then echo vellum-test > /sys/power/wake_lock; fi
@@ -169,36 +156,15 @@ mount_state() {
     awk '$2 == "/" || $2 == "/etc" { split($4, options, ","); print $2, $3, options[1] }' /proc/mounts
 }
 
-# #region agent log
-trace_overlay() {
-    local phase=$1 pid comm
-    # Record process names only, never command lines, paths or file contents.
-    while read -r pid; do
-        if read -r comm < "/proc/$pid/comm" 2>/dev/null; then
-            printf 'TRACE_OVERLAY %s reader=%s\n' "$phase" "$comm"
-        fi
-    done < <( { ls -ld /proc/[0-9]*/{cwd,fd/*} 2>/dev/null || :; } |
-        awk '/ -> \/etc(\/|$)/ {split($0,p,"/proc/"); split(p[2],n,"/"); print n[1]}' | sort -u)
-    awk -v phase="$phase" '
-        $2 == "/" {split($4,root,",")}
-        $2 == "/etc" {split($4,etc,","); fs=$3}
-        $2 ~ /^\/etc\// {children++}
-        END {printf "TRACE_OVERLAY %s root=%s etc=%s:%s children=%d\n", phase,root[1],fs,etc[1],children}
-    ' /proc/mounts
-    if [[ -e /etc/vellum/reenabled ]]; then
-        echo "TRACE_OVERLAY $phase marker=present"
-    else
-        echo "TRACE_OVERLAY $phase marker=absent"
-    fi
-}
-# #endregion
-
 wait_for_overlay() {
-    # The next mount-rw needs exclusive access to /etc. Wait for readers
-    # between transactions, never retry a failed install or re-enable.
+    # Both services periodically open /etc/ssl/certs. They can race not
+    # just the APK hook but Vellum's second unmount for its re-enable marker.
+    # XOVI or the stock web check starts Xochitl after the transactions.
+    systemctl stop xochitl mdm-agent
+    # Drain other readers before mount-rw. Never retry a failed transaction.
     local readers i
     for ((i=0; i<15; i++)); do
-        readers=$( { ls -ld /proc/[0-9]*/{cwd,fd/*} 2>/dev/null || :; } |
+        readers=$( { ls -ldn /proc/[0-9]*/{cwd,fd/*} 2>/dev/null || :; } |
             awk '/ -> \/etc(\/|$)/')
         if [[ -z $readers ]]; then return; fi
         echo "Waiting for /etc: $readers"
@@ -213,11 +179,6 @@ logged() {
 
 running() {
     local package=$1 version=$2 i path owners
-    # #region agent log
-    if [[ $package == base.apk && ! -e boot.id ]]; then
-        trace_overlay after-add
-    fi
-    # #endregion
     offline
     test "$(mount_state)" = "$(cat mounts)"
     # On resume, require a new auto-started watcher before invoking Vellum.
@@ -397,11 +358,10 @@ if [[ $# == 0 ]]; then
     bootstrap
     mount_state > mounts
     test -s mounts
-    # #region agent log
-    trace_overlay before-add
-    # #endregion
+    wait_for_overlay
     vellum add --no-progress "$PWD/base.apk"
     running base.apk "$base_version"
+    systemctl start mdm-agent
     shopt -s nullglob
     mkdir "$root/staging/sample"
     cp SampleFB2.fb2 "$root/staging/sample/payload"
@@ -466,17 +426,8 @@ uuid=${state[1]}
 ink=${state[2]}
 uncertain=${state[3]}
 drive_hash=$(digest DriveBook.fb2)
-# #region agent log
-echo 'TRACE_RESUME inputs'
-# #endregion
 running base.apk "$base_version"
-# #region agent log
-echo 'TRACE_RESUME service'
-# #endregion
 preserved
-# #region agent log
-echo 'TRACE_RESUME preserved'
-# #endregion
 echo "VELLUM_RESUMED $boot_id"
 register "$drive_hash" DriveBook.fb2 usb-drive
 drive_uuid=$registered
@@ -573,4 +524,5 @@ offline
 echo "Vellum lifecycle passed; native book and annotation unchanged"
 
 # Only now enable stock web access, for an independent listing after restart.
+systemctl start mdm-agent
 exec bash /home/.sim-web.sh stock

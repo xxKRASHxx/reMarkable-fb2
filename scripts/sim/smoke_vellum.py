@@ -191,27 +191,6 @@ def verify(work, relay):
             raise RuntimeError(f"Wrong EPUB: {entry}")
 
 
-# #region agent log
-def trace_resets(work):
-    from eink_emulator.qmp import QMPClient, QMPError
-
-    try:
-        with QMPClient(work / "qmp.sock", 5) as monitor:
-            monitor.socket.settimeout(None)
-            web.reboot_trace("C,D", "smoke_vellum.py:trace_resets", "Monitoring QEMU reset events")
-            for raw in monitor.stream:
-                event = json.loads(raw)
-                if event.get("event") in ("RESET", "SHUTDOWN", "WATCHDOG", "GUEST_PANICKED", "SUSPEND"):
-                    detail = event.get("data", {})
-                    web.reboot_trace("C,D", "smoke_vellum.py:trace_resets", event["event"],
-                                     reason=detail.get("reason"), guest=detail.get("guest"),
-                                     action=detail.get("action"))
-    except (OSError, QMPError, ValueError) as exc:
-        web.reboot_trace("C,D", "smoke_vellum.py:trace_resets", "Monitor unavailable",
-                         error=type(exc).__name__)
-# #endregion
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare", action="store_true", help="prepare the shared firmware base only")
@@ -226,16 +205,8 @@ def main():
         work = Path(tmp)
         stage(work / "home")
         command = emulator.disposable_command(work, headless=True)
-        # #region agent log
-        import threading
-        command.extend(["-qmp", f"unix:{work}/qmp.sock,server=on,wait=off"])
-        monitor = threading.Thread(target=trace_resets, args=(work,), daemon=True)
-        # #endregion
         with socket.socket(socket.AF_UNIX) as serial, subprocess.Popen(command) as process:
             try:
-                # #region agent log
-                monitor.start()
-                # #endregion
                 web.boot(serial, work, process, "vellum")
                 verify(work, web.Relay(serial))
             finally:
