@@ -165,7 +165,7 @@ def boot(serial, work, process, mode):
     while time.monotonic() < deadline:
         # Only the disposable extension demos need input during their long
         # setup. Never synthesize taps into a user's saved library.
-        if mode not in ("stock", "vellum") and time.monotonic() > tap_at:
+        if mode in ("native", "koreader") and time.monotonic() > tap_at:
             from eink_emulator.qmp import QMPClient
 
             with QMPClient(work / "qmp.sock", 5) as qmp:

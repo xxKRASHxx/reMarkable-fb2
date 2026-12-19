@@ -2,7 +2,9 @@
 SHELL := /bin/bash
 .PHONY: help build test fmt-check clippy test-host test-node device notices test-notices dist \
 	package package-lint package-artifacts package-test package-test-existing web-test-existing \
-	sim-install native-assets verify-candidate release-prep version-check source-archive release-checksums \
+	stock-upload-test stock-destination-test stock-serialized-test \
+	sim-install native-assets build-qtwebapp qtwebapp-test qtwebapp-browser-test verify-candidate \
+	release-prep version-check source-archive release-checksums \
 	runtime docker-info dev dev-exec env stop run debug force
 
 PKG ?= fb2d
@@ -134,6 +136,36 @@ sim-install: ## Update the SAVED Paper Pro disk with local binaries and native a
 
 verify-candidate: ## Check the staged candidate against HEAD and its recorded hashes
 	bash scripts/package-checksums.sh candidate
+
+build-qtwebapp: | runtime ## Build unmodified QtWebApp twice and check Paper Pro ELF requirements
+	python3 -B -m scripts.sim.qtwebapp
+
+qtwebapp-test: ## Exercise ARM64 uploads and concurrent commits against a recording controller
+qtwebapp-browser-test: ## Connect Chrome picker and drop to the isolated ARM64 controller
+qtwebapp-test qtwebapp-browser-test:
+	$(MAKE) device DEVICE_PACKAGES="-p fb2-convert"
+	@set -eu; mkdir -p target; work=$$(mktemp -d target/qt-upload.XXXXXX); \
+		trap 'rm -rf "$$work"' EXIT; \
+		($(DEV) bash scripts/sim/upload/build-validator.sh "$$work" "$(RELEASE)"); \
+		if test "$@" = qtwebapp-browser-test; then \
+			npm install --prefix "$$work" --ignore-scripts --no-audit --no-fund --no-save --package-lock=false playwright-core@1.66.1; \
+			export NODE_PATH="$$PWD/$$work/node_modules"; \
+		fi; \
+		python3 -B -m scripts.sim.qtwebapp --test-upload "$$work" $(if $(filter qtwebapp-browser-test,$@),--browser)
+
+stock-upload-test: ## Compare rejected FB2 and guest-converted EPUB on a disposable stock Paper Pro
+stock-destination-test: ## Check stock EPUB placement across connections and overlapping uploads
+stock-serialized-test: ## Serialize cooperating selections, uploads and prefetches on stock Paper Pro
+stock-upload-test: STOCK_MODE := --stock-control
+stock-destination-test: STOCK_MODE := --stock-destinations
+stock-serialized-test: STOCK_MODE := --stock-serialized
+stock-upload-test stock-destination-test stock-serialized-test:
+	$(MAKE) device DEVICE_PACKAGES="-p fb2-convert"
+	scripts/simulator.sh prepare
+	@set -eu; mkdir -p target; work=$$(mktemp -d target/stock-upload.XXXXXX); \
+		trap 'rm -rf "$$work"' EXIT; \
+		($(DEV) cp $(RELEASE)/fb2-convert "$$work/"); \
+		python3 -B -m scripts.sim.smoke_web $(STOCK_MODE) "$$work/fb2-convert"
 
 web-test-existing: verify-candidate ## Test staged ARM64 binaries and web imports in a disposable guest
 	scripts/simulator.sh prepare

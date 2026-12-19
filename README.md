@@ -1,29 +1,34 @@
 # reMarkable-fb2
 
-reMarkable tablets can't import FB2 books directly.
-The aim of the project is to let you send plain `.fb2` files to your tablet
-over USB. reMarkable-fb2 automatically converts each book to EPUB and saves
-it in **My files** so you can read and annotate it in the built-in reader.
+The goal is to send a plain `.fb2` file through the existing USB web
+interface, convert it to EPUB on the tablet and let stock Xochitl import
+the EPUB into the selected folder. This path would use no Librarian,
+external service or cloud and would keep no permanent FB2 copy.
 
-Support is planned for all reMarkable models: reMarkable 1, reMarkable 2,
-Paper Pro, Paper Pro Move and Paper Pure.
+The earlier plan ruled out USB server changes. We now allow isolated
+tests of a local QtWebApp adaptation. No server has been replaced.
+Official cloud integration remains out of scope. A future contribution
+to self-hosted rmfakecloud is a separate possibility, not a dependency
+or a supported integration.
 
-## Import a book (planned)
+## Current status
 
-reMarkable-fb2 isn't on the [public Vellum index](docs/vellum.md#submit-to-vellum)
-yet. FB2 import through the USB web interface works only in the simulator.
-The current package doesn't enable it on a tablet.
+**USB FB2 import is not available.** On simulated Paper Pro 3.27.1.0,
+the stock page rejected FB2 and a direct `POST /upload` returned HTTP 400.
+In a [separate control](docs/simulator.md#stock-upload-control-without-librarian),
+we staged the FB2 over the guest console and converted it there. Xochitl
+imported the resulting EPUB into a nested folder (HTTP 201).
 
-If you already have Vellum installed, follow these steps once USB import
-is available for your model:
+In a [local Chrome test](docs/simulator.md#connected-chrome-and-arm64-fixture),
+the adapted page sent FB2 files from the picker and a drop to the ARM64
+converter. A recorder received the EPUBs. The folders were simulated
+and Xochitl wasn't running. [USB integration remains blocked](docs/simulator.md#native-usb-integration-gate)
+until we can verify library compatibility, safe activation and the
+destination folder.
 
-1. On your tablet, run `vellum add remarkable-fb2`, then reopen the reader.
-2. Connect the tablet to your computer by USB. In the tablet's settings,
-   turn on **USB web interface**.
-3. Open <http://10.11.99.1> in your computer's browser.
-4. Open the folder where you want the book. Select **Import** and choose
-   your `.fb2` file, or drag it into the browser window.
-5. On the tablet, open the book in **My files**.
+The [legacy simulator demo](docs/simulator.md#import-or-drop-an-fb2)
+uses a host relay for FB2 uploads and Librarian for registration. The
+current Vellum package still requires Librarian and omits the relay.
 
 ## Development
 

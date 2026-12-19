@@ -582,8 +582,10 @@ returned its existing UUID and path; all three listings stayed unchanged.
 These requests overlapped on localhost. The relay still serializes guest
 transfers. The lost reply was between client and relay, not between `fb2d`
 and the registrar. `make test-host` runs the Python web tests. Test the
-page callback separately with `make test-node`. We haven't tested actual
-browser tabs, file picker or drop events, or concurrent **stock** uploads.
+page callback separately with `make test-node`. This relay check didn't
+exercise browser tabs, picker or drop events, or concurrent stock uploads.
+The [Chrome fixture](#connected-chrome-and-arm64-fixture) uses a different
+callback and no guest.
 
 ### Stock upload comparison
 
@@ -611,6 +613,503 @@ didn't include its UUID. In another disposable run we listed **Books/Fiction**
 and then root before posting: the book landed at root. A separate upload
 to **Books/Fiction** committed despite a client timeout. These were
 interleaved HTTP requests, not tests of simultaneous stock browser tabs.
+
+### Stock upload control without Librarian
+
+With the [host tools](#setup) and [Docker environment](../README.md#development)
+ready, run `make stock-upload-test` from the repository root. It builds only
+the ARM64 `fb2-convert`, prepares the pinned firmware base and boots a
+headless Paper Pro with an empty **Books/Fiction** folder. It doesn't
+require `dist/`, a package, a saved machine or native extensions.
+
+The [host](../scripts/sim/smoke_web.py) sends the bundled `SampleFB2.fb2`
+over the simulator console into guest RAM. The
+[guest](../scripts/sim/guest/stock-upload.sh) makes both requests directly
+to Xochitl at `10.11.99.1`. No host relay, browser, XOVI or Librarian runs.
+On 3.27.1.0 the check passed:
+
+1. `POST /upload` with the original FB2 returned HTTP 400,
+   `Unsupported file type: fb2`. The folder stayed empty and the native
+   library gained no document.
+2. The guest converted those bytes, removed the temporary FB2, listed
+   **Books/Fiction** again and posted the genuine EPUB. HTTP 201 created
+   exactly one new document. Its UUID, parent and EPUB type agreed across
+   the listing and native files. The stored EPUB matched the converter
+   output byte for byte.
+
+The check prints the UUID and SHA-256 for that run, cleans up the temporary
+files and discards the guest. Neither value is fixed across runs. This
+proves the EPUB handoff only. The converter received its input from the
+console, not from the rejected request. The test doesn't cover USB FB2
+intake, concurrent navigation, opening the book or physical hardware.
+
+#### Stock destination check
+
+`make stock-destination-test` **failed on Paper Pro 3.27.1.0** on
+19 December 2026. Two fresh guests produced the same result: all eight
+EPUBs returned HTTP 201 and four landed in the wrong folder. Every
+placement matched the last completed folder listing, even when it came
+from another connection.
+
+The same control boots a fresh disposable guest and converts eight title
+variants of the pinned sample in RAM. Each client sends `GET /documents/`
+or `GET /documents/<Fiction UUID>` and reuses that TCP connection for
+`POST /upload`. These are direct multipart requests to stock Xochitl,
+not two real browser tabs. Only the tagged requests add the prototype's
+`X-FB2-Destination` header (`root` or the selected folder UUID).
+
+- With no intervening request, `Nested` went to **Books/Fiction** and
+  tagged `Root` went to root.
+- When another connection finished listing the opposite folder before
+  the POST, tagged `NestedThenRoot` went to root and tagged
+  `RootThenNested` went to **Books/Fiction**.
+- For each overlapping pair, A sent half its multipart body. B then
+  listed the opposite folder, uploaded and received 201 before A sent
+  the rest. Untagged `StockA` (nested) and `StockB` (root) both went to
+  root. Tagged `TaggedA` (root) and untagged `NativeB` (nested) both
+  went to **Books/Fiction**.
+
+The check compares the listings with native metadata, EPUB type and
+stored SHA-256 for each distinct UUID. It prints the selected and actual
+parents, UUIDs and hashes before failing on a wrong destination. In the
+second run, `TaggedA` had UUID `cdcbe505-b6fc-4ae1-b590-ee679f3d32da`
+and SHA-256 `880bd08498f121e270dba80a13b0de1ff006edf6b9d7322628db07ec1de7f5f7`.
+Its parent was `7e6503ef-99be-5f8f-af5d-26aba041aff2`, not root.
+
+Neither the header nor connection reuse bound the parent. These observations
+don't establish when Xochitl chooses a folder internally. Until a controller
+can import into the selected folder or refuse in one operation, reject FB2
+before handoff, including at root. Don't retry or move a book after an
+uncertain response.
+
+#### Serialized stock uploads
+
+`make stock-serialized-test` passed twice on fresh Paper Pro 3.27.1.0
+guests on 19 December 2026. **Only cooperating clients were protected.**
+Run `make stock-destination-test` separately for the counterexample. It
+still failed on four of eight placements.
+
+Two guest processes each captured a different parent before starting
+their ARM64 conversions concurrently. A third listed the opposite folder
+before the first upload. Each producer then took the same test-only
+directory lock, listed its captured folder again, required HTTP 200 and
+a complete listing, and posted an untagged EPUB on that connection.
+It held the lock through the entire upload and response. Conversion and
+multipart preparation stayed outside the lock.
+
+The first producer paused halfway through its POST until both the second
+producer and a prefetch tried and failed to take the lock. The prefetch
+also had to fail while the second POST was halfway through, then succeed
+after its response. Both orders passed: **Books/Fiction** then root, and
+root then **Books/Fiction**. All four POSTs returned 201.
+
+Two client-side checks discarded replies after reading them from stock
+Xochitl. Discarding the selection result stopped `NoSelection` before
+POST. Discarding the upload response left `Lost` unconfirmed and blocked
+`Queued` before selection. No retry ran. A separate inventory found
+`Lost` once at root and no extra documents. The host matched all five
+distinct EPUB hashes to UUIDs, listing parents, native metadata and file
+types. This simulated lost results, not a network outage or a server 404.
+
+The lock lives in guest RAM. Xochitl doesn't take it. An independent
+stock client can still list another folder during an upload, as `StockA`
+and `StockB` did in the [negative control](#stock-destination-check).
+The test doesn't cover a folder being moved or trashed, or prove that
+all paths can participate. Keep the [integration gate](#native-usb-integration-gate)
+closed until the controller can enforce the selected parent or refuse.
+
+### Unmodified QtWebApp build control
+
+On 19 December 2026 the ARM64 Release build reproduced twice and matched
+the observable ELF requirements of Paper Pro 3.27.1.0. **Replacement is
+still unproven.** Only the stock library ran. The firmware doesn't identify
+its exact QtWebApp source revision or expose all public type layouts.
+
+With the [host tools](#setup), `gh`, `curl` and Docker with Linux ARM64
+support, run `scripts/simulator.sh prepare` if the pinned firmware isn't
+ready, then `make build-qtwebapp`. This was tested on Apple Silicon with
+the project Colima profile. The
+[host check](../scripts/sim/qtwebapp.py) verifies the prepared rootfs, fetches
+the pinned inputs on first use, checks their SHA-256 even on cache hits and
+keeps the controls in ignored `target/qtwebapp/run-*/{first,second}`. It
+uses read-only `debugfs` and boots one disposable, network-isolated guest
+to [check the stock mappings](../scripts/sim/guest/qtwebapp.sh). No candidate,
+SDK, FB2, converter or extension enters the guest. No saved disk or package
+is needed. `make test-host` covers the verifier without downloading inputs.
+
+Inputs and provenance:
+
+- [reMarkable/qtwebapp at b8e79f0](https://github.com/reMarkable/qtwebapp/commit/b8e79f0f7b4aefd64b0f6a4b28a659a26cc96713)
+  declares 1.8.3. It was the last commit on `main` before the library's
+  6 May 2026 filesystem timestamp. GitHub reported a valid signature; all 87 files
+  in the API tarball matched tree `c1dbcece623df8ddfeeb80a66d74d16259390ac3`.
+  Tarball SHA-256: `e3a651fc262a39f3f6ff0dd1035cf486719dbcab78857ac94cdfd51944e9e11e`.
+  Its LGPLv3 `LICENSE` matches `/usr/share/common-licenses/qtwebapp/copyright`.
+  The repository has no 1.8.3 tag and the firmware license manifest
+  doesn't identify the commit.
+- The [vendor SDK index](https://developer.remarkable.com/links#remarkable-software-development-kits)
+  lists Ferrari 3.27.0.97 (Codex 5.7.119) for Linux aarch64 hosts,
+  not 3.27.1.0 (5.7.121). The 467,662,749-byte installer matched the
+  published object MD5 `52a1c907491fde37ded61b58518ee507`; the local
+  SHA-256 pin is `218847107b9fca7bff8fb92db01ef5f74ec3df283a9ff0fe3a6e62b64a8237b4`,
+  not a vendor signature. The installer only asked to create a temporary
+  SDK directory. No license acceptance or redistribution clearance is
+  implied. Keep the SDK, firmware and outputs local.
+- Rootfs SHA-256: `3a722c9a695b144aa4bc0d64a4ec90e4a09e3d3c5899669547814beaaaa76673`.
+  The SDK target and firmware copies of Qt Core and Network 6.8.2, glibc
+  2.39 and libstdc++ 6.0.32 matched byte for byte. The command prints these
+  hashes and checks them against each build's `runtime.sha256`.
+
+The [build](../scripts/sim/build-qtwebapp.sh) starts from a fresh source
+extraction and SDK installation in each offline, digest-pinned
+`python:3.12-bookworm` container. CMake 3.31.10 uses the SDK toolchain,
+GCC 13.4.0, GNU C++17, `-mcpu=cortex-a53+crc+crypto`,
+`-mbranch-protection=standard`, Release (`-O3 -DNDEBUG` after the SDK's
+`-O2`), no template engine, and install RUNPATH `$ORIGIN`. The command
+compares `compile_commands.json`, `link.txt`, the type probe and both
+library outputs. All matched byte for byte across clean runs.
+
+- Release SHA-256 before installation:
+  `c8e23bd0869d091e48f303983d94f7bd3f42a774bca7df935117dae111a5e8d2`;
+  installed and stripped: `2efb97ee72e32b1559e267dbac9c35107993c279c1ba10185791465f59283b3c`.
+  An earlier pair with `CMAKE_BUILD_TYPE=None` also reproduced but
+  failed the full export comparison: five missing and 13 extra weak
+  template functions. Release is the source project's documented setting.
+- After a stock `/documents/` response, `/proc/<pid>/maps` showed
+  `/usr/lib/libQtWebAppHttpServer.so.1.8.3` mapped executable by normal
+  Xochitl. Their SHA-256 values were respectively
+  `b674d4dec2a74efb094a050ee0542a70e2a66ad9a875e2be0189de394244c5ba` and
+  `29b9896b07f59636d910d8a740f6562c502f676a1a70f8814459229d25cc5288`.
+  The stock and Release library files and GNU build IDs differ.
+- The [ELF check](../scripts/sim/qtwebapp_abi.py) found AArch64 ELF64
+  little endian, BTI/PAC, the same RUNPATH, and the same six dependencies:
+  QtWebAppGlobal, Qt6Network, Qt6Core, libstdc++, libgcc_s and libc. Xochitl
+  uses `/lib/ld-linux-aarch64.so.1` and directly needs the matching SONAME
+  `libQtWebAppHttpServer.so.1`. Both libraries export 308 matching symbols
+  and resolve 192 strong imports by name and version (`Qt_6`, `Qt_6.8`,
+  `CXXABI_1.3`, `CXXABI_1.3.9`, `GLIBCXX_3.4`, `GCC_3.0`, `GLIBC_2.17`).
+  Xochitl requires 13 functions and three `HttpRequestHandler` COPY objects:
+  typeinfo, static metaobject and vtable (24, 56 and 120 bytes).
+- All six exported Qt metatypes matched in size and alignment, including
+  `HttpRequestHandler` (16 bytes) and `HttpListener` (168), both aligned
+  to 8. The separate GCC probe also reports `HttpServerConfig` 136,
+  `HttpRequest` 272 and `HttpResponse` 64, aligned to 8. Those three
+  measurements are **source only**.
+
+#### What the control establishes
+
+The verifier compares the raw bytes and 87 relocation records across all
+eight exported QtWebApp vtables, by slot, target symbol and addend. They
+matched, including the pure virtual slot in `HttpRequestHandler`. That
+slot doesn't encode the callback's signature. In the [candidate source](https://github.com/reMarkable/qtwebapp/blob/b8e79f0f7b4aefd64b0f6a4b28a659a26cc96713/QtWebApp/httpserver/httpconnectionhandler.cpp)
+the library constructs `HttpRequest` and `HttpResponse` and passes references
+to `service`. Xochitl imports their accessors and response methods. It also
+imports the `HttpServerConfig` and `HttpListener` constructors, so the size
+of caller-provided storage matters. Matching vtables don't prove member
+offsets, inline access, return types or the layout of those objects.
+
+GNU `readelf` shows three loadable segments in stock versus two in the
+original `/tmp/build` Release control.
+Stock puts the notes, GNU hash, dynamic strings and dynamic table in a
+separate segment. The `.text` starts differ by 64 bytes. The verifier
+compares the complete sections without masking build IDs, padding or
+address-dependent bytes:
+
+- `.rodata`: identical, 5,273 bytes, SHA-256
+  `ab2fc5f0d5a3dec40bfccd57f64346eccc47dbbf2798fffd3fb26dce8918fc20`.
+- `.text`: 310 of 118,896 bytes differ. Stock SHA-256
+  `24398bd93f2e618e035229476f06f1c3c76c6803cef9c033af75784458799889`;
+  Release `34e271856794a50d75eef5e7bf39efb18d633d505b88bd2f8a17faea81442a94`.
+  The [work-directory experiment](#exact-elf-check-without-qemu) below
+  closes this difference without changing the source.
+
+#### Exact ELF check without QEMU
+
+`python3 -B -m scripts.sim.qtwebapp --check-stock-elf` runs a separate
+pair of clean builds against the prepared rootfs. It never boots a guest.
+Use the same Docker engine as `make docker-info`; on macOS prefix the
+command with `DOCKER_HOST="unix://$HOME/.colima/remarkable-fb2/docker.sock"`.
+It keeps both outputs in `target/qtwebapp/layout-*/{first,second}` and
+**returns nonzero** unless the complete installed ELF matches stock. It
+doesn't replace the original control or the library used by the upload tests.
+
+We kept the SDK Release flags, GNU ld and strip 2.42.0.20240723, and
+CMake's normal install and strip steps. We used the SDK target tuple
+and Scarthgap's [work directory convention](https://github.com/openembedded/openembedded-core/blob/3c2f2b6f7af2bb743655859b64faae4786080cb9/meta/conf/bitbake.conf#L396-L407)
+under `/tmp/yocto/build`, with source in `git` and build directory
+`tmp/work/cortexa53-crypto-remarkable-linux/qtwebapp/1.8.3/build`.
+This is an experiment, not a recovered vendor recipe. CMake automatically
+adds the build-tree dependency directory to the [build runpath](https://cmake.org/cmake/help/v3.31/prop_tgt/BUILD_RPATH.html).
+The longer path moved `.text` from `0xef80` to the stock `0xefc0`.
+Installation still sets `$ORIGIN`. No address, padding, section or build
+ID was forced or masked.
+
+On 19 December 2026, **all 118,896 `.text` bytes matched stock** before
+and after installation. The other executable sections, `.rodata`, both
+relocation sections, `.data.rel.ro` and `.data` matched too. A separate
+trial with Scarthgap's [relative build runpath](https://github.com/openembedded/openembedded-core/blob/3c2f2b6f7af2bb743655859b64faae4786080cb9/meta/classes-recipe/cmake.bbclass#L143-L146)
+instead differed in 569 `.text` bytes. Applying its `-DNDEBUG` Release
+setting over SDK `-O2` and `CMAKE_NO_SYSTEM_FROM_IMPORTED=1` produced a
+shorter 108,720-byte `.text`. These trials used the same Makefiles generator.
+
+The complete file **did not match**. The installed experimental library
+was 267,512 bytes, SHA-256
+`dd7ff9f7108ac905a38c20f7a9e0606ac8b4867640afd50c130a56a4d792cfdd`,
+build ID `bd218072b6e069d932553bc7ae1825aa39b556d1`. Stock was 360,352
+bytes. The first two `PT_LOAD` headers matched, but only stock had a
+third read/write segment at file offset `0x50000`. Four file-backed
+allocated sections differed: `.note.gnu.build-id`, `.dynstr` (26,137
+stock versus 26,131 rebuilt bytes), `.dynamic` and `.dynsym`. The 310
+different bytes in `.dynsym` were in the ELF64 symbol section-index
+field, not in code. Loader metadata still matters. Matching code for
+this build doesn't establish the vendor's packaging steps, the exact
+headers used by Xochitl or safe replacement.
+
+The pinned SDK's 58,662 archive entries contained no QtWebApp headers,
+matching library or separate debug files. The [vendor source index](https://developer.remarkable.com/links#public-source-code),
+public reMarkable Yocto recipes and firmware notices checked didn't identify
+a 3.27.1.0 source offer or build recipe for this library. To close the gap,
+obtain a vendor mapping from stock build ID
+`536d8cdbc920e471116ebbf9797b87879aa32466` to its source revision, patches
+and ABI-affecting settings, plus matching DWARF or authoritative type layout
+records for the library and Xochitl-facing headers.
+
+The reproducible control is suitable as a baseline for a standalone harness
+compiled against the same source. Replacing the stock library remains
+blocked by the missing evidence above.
+
+### Isolated ARM64 upload test
+
+Run `make qtwebapp-test` with the same Docker, `gh` and `curl` prerequisites
+as the [build control](#unmodified-qtwebapp-build-control). This test needs
+no firmware, QEMU, `dist/`, Librarian or signing material. It rebuilds and
+checks the unmodified Release library against the recorded SHA-256. The
+[test client](../scripts/sim/upload/exercise.py) and
+[application handler](../scripts/sim/upload/upload.cpp) run inside the
+offline Linux ARM64 container. For each request the client opens a
+loopback connection, closes the listener and passes the accepted socket
+to the application. The converter fault tests use separate processes.
+The [transaction tests](#destination-aware-recording-controller) and
+Chrome fixture use persistent sessions. No port is published.
+
+The client posts one `file` part to `/upload`. The fixture accepts the
+specific browser-style framing it generates, with `Content-Length` and a
+part `Content-Type`. It retains the MIME type because QtWebApp doesn't
+expose it, then checks the filename, size and hash against the actual
+`HttpRequest` temporary file. For `.fb2`, the handler requires exactly one
+`X-FB2-Destination` (`root` or a lowercase folder UUID). Only the test
+controller binds an import to this value. **This header does not establish
+where Xochitl would import a book.** Native uploads don't need it.
+
+The handler runs the locked ARM64 `fb2-convert` on that file. A separate
+[ARM64 test executable](../scripts/sim/upload/check-epub.rs) built in a
+scratch Cargo workspace uses the existing [EPUB validator](../src/fb2d/epub.rs)
+to check ZIP entries and CRCs, mimetype, container, OPF, manifest and spine.
+The adapter rewinds the file, verifies the bytes and passes an owned copy
+to the recorder with the `.epub` name, MIME type `application/epub+zip`
+and actual byte count. A private channel returns the recorded bytes
+separately from the HTTP receipt. Only a
+successful recording returns HTTP 201. This is a test consumer, not a
+document import.
+
+On 19 December 2026 all nine single-request groups passed. `SampleFB2.fb2`
+uploaded as `Море.1.Fb2` reached the recorder once as `Море.1.epub` for
+each destination. The UUID run recorded 33,583 bytes, SHA-256
+`f3c75ea95a4c79a65a207779a3f12bd02450b28f36a9c929b99a3beef3b6a87e`.
+The test checked the original hash, the recorded length and SHA-256 against the actual
+bytes, ZIP integrity, title and chapter text. Output hashes vary by run.
+Reposting the generated EPUB and passing binary PDF and RMDOC fixtures
+preserved their names, types and bytes. The latter two test transport,
+not PDF or RMDOC readability.
+
+The fixture caps input at 1 MiB, output at 4 MiB, filenames at 240 UTF-8
+bytes and temporary storage at 16 MiB on a private tmpfs. It allows two
+seconds to receive a request and three seconds total for conversion and
+validation, with a 256 MiB address-space limit per child. A process lock
+protects scratch recovery. The tests cover malformed FB2 and multipart data,
+invalid destinations, oversized input, converter failure and timeout,
+bad ZIP and spine, file-size enforcement, low space, concurrent work,
+disconnect and recorder refusal. Failures before handoff produced no
+recorder call. Killing the adapter with a stalled test converter left
+partial files; the next process reclaimed only its private active directory
+and preserved an unrelated sentinel. Container removal discards the tmpfs.
+
+These faults test cleanup in the container, not recovery after power loss
+on a tablet.
+
+### Destination-aware recording controller
+
+`make qtwebapp-test` also exercises the [fake controller](../scripts/sim/upload/controller.h).
+Its contract is **import into this still-live parent in one operation or
+refuse before handoff**. This is a capability we need from a real controller,
+not one we found in Xochitl.
+
+The [session driver](../scripts/sim/upload/session.py) passes multiple
+accepted sockets to one ARM64 process. Two Qt workers share a directory
+and in-memory document store. Private control sockets pause workers at
+request headers, listing completion, before commit or after commit. They
+also let the test change the directory and inspect records independently
+of HTTP replies. None of these controls is a web route.
+
+At the end of the headers, the worker captures the supplied parent and
+the directory revision. It receives the remaining multipart bytes, runs
+the real converter and validates the EPUB outside the commit lock. At
+commit, the controller checks capability, revision, the parent chain to
+root, capacity and whether the peer has disconnected. It saves the bytes
+and parent in the same critical section. Any directory mutation invalidates
+outstanding selections, including unrelated edits and delete/restore.
+Native pass-through records have no inferred parent. The last listing is
+diagnostic only.
+
+The ten transaction checks cover:
+
+- Root and **Books/Fiction** uploads on different connections, a split
+  body, navigation and prefetch. Two validated EPUBs held before commit
+  finished in reverse order with one record each in the requested parents.
+  A late listing and an overlapping native RMDOC didn't redirect FB2.
+- Missing, moved or deleted parents, a trashed ancestor, failed lookup,
+  stale revision and loss of the controller capability. These produced
+  zero handoffs. Disabling the capability also refused root FB2; the
+  untagged PDF still passed through.
+- A precommit disconnect or wait timeout left no record. A delayed
+  response, lost reply or timeout **after** commit left exactly one
+  record, with no retry or move. A 504 alone can't tell these outcomes
+  apart. The tests verified stored names, parents, byte counts and hashes
+  after request files were gone and checked that scratch space was empty.
+- A third simultaneous request was refused with 503 instead of queued.
+  The fake store caps retained data at 32 records or 16 MiB. Filling the
+  record limit caused a refusal without evicting earlier records. Commit
+  lock acquisition is bounded at 250 ms and each test barrier at 1.5 s.
+
+This model can't detect an already stale but valid UUID sent by a client,
+or a disconnect racing the final check. It provides neither durable
+recovery nor deduplication of a new POST. The recorder lives only for
+the session. The tests don't move stock documents, serialize other clients
+or change the [observed stock behavior](#stock-destination-check).
+
+### Isolated JavaScript test
+
+`make test-node` runs the legacy relay callback check and six tests of
+[native-import.js](../scripts/sim/native-import.js). To run just the six,
+use `node tests/test_native_import.js`. With a prepared Paper Pro 3.27.1.0
+image, run all seven from the repository root:
+
+```sh
+state=${REMARKABLE_FB2_STATE:-/var/tmp/remarkable-fb2}
+image="$state/eink-emulator/firmware/remarkable-paper-pro/rootfs.img"
+debugfs -R 'cat /usr/share/remarkable/webui/assets/index.js' "$image" |
+  node tests/test_native_import.js --stock-stdin
+```
+
+All seven passed. The [tests](../tests/test_native_import.js) simulate
+picker and drop events, delegate stock formats in mixed batches and check
+that the original FB2 filename and bytes survive a Node multipart round
+trip. The optional test evaluates only the picker and provider from the
+[pinned bundle](#usb-drag-and-drop-review-before-hardware) before and after
+the in-memory change. Unknown assets or a missing readiness flag leave
+the page unchanged. Node supplies fake React hooks and a mock `fetch`.
+These Node checks alone don't run a browser or contact the recorder.
+
+The callback treats HTTP 201 as handler acceptance only. It reports
+HTTP 422 as a rejection and HTTP 202, a lost reply or a late 201 after
+abort as unconfirmed, without retrying. It doesn't verify a UUID, a
+folder or a stored book. The [legacy relay](#import-or-drop-an-fb2)
+uses different receipts.
+
+### Connected Chrome and ARM64 fixture
+
+Run `make qtwebapp-browser-test` with the [ARM64 test prerequisites](#isolated-arm64-upload-test),
+the prepared Paper Pro 3.27.1.0 rootfs, Node 22, npm and a local Google
+Chrome installation. The command installs `playwright-core@1.66.1` in
+its temporary directory and removes it on exit. It reads the hash-pinned
+JavaScript bundle with read-only `debugfs` and passes the bytes through
+stdin to the Node [picker](../tests/test_native_import.js) and
+[destination](../tests/test_native_destination.js) tests and the
+[connected fixture](../tests/qtwebapp_browser.js). It doesn't save the
+bundle, start QEMU or mount firmware in the build container.
+
+After the ARM64 test groups, Playwright opens a fresh headless Chrome
+profile. An ephemeral `127.0.0.1` server supplies a minimal HTML shell,
+the full pinned JavaScript bundle and synthetic **Books/Fiction** listings.
+The page can fetch only from the same origin. The test first serves the
+stock bundle, then the in-memory version from `nativePage` with test
+readiness enabled. Chrome runs the page's React components, `File`,
+`FormData` and `fetch` implementations. The server checks a copy of each
+multipart body against the original file and forwards the **unchanged
+body and boundary** with the browser's headers over Docker stdio.
+The offline ARM64 fixture passes the request through QtWebApp and returns
+the actual handler status and receipt. The host never converts the file.
+
+On 19 December 2026, Chrome 159.0.8154.59 passed these checks:
+
+- The stock Import button rejected FB2 with no POST. After enabling the
+  fixture, the file chooser sent `Море.Fb2` with `root`. The recorder saw
+  one `Море.epub`.
+- In **Books/Fiction**, a Playwright file drop sent `Doc.pdf` via the stock page
+  callback, unchanged and without an FB2 header. `Drop.fb2` followed
+  with the folder UUID and produced one `Drop.epub`.
+- Both valid FB2 requests carried the original sample bytes and filenames.
+  The ARM64 `fb2-convert` produced both EPUBs. Before forwarding the
+  recorder's HTTP 201 to Chrome, the fixture verified length, hash, ZIP
+  integrity, OPF, title and chapter text. Selecting malformed `Broken.fb2`
+  returned 422 with no recorder call or retry. The private job directory
+  was empty after each request.
+
+This connects the browser to the **recorder**, not Xochitl. Playwright
+supplies files to Chrome's chooser and dispatches a browser drop; it
+doesn't test a physical desktop drag. The listing fixture doesn't store
+documents. The test compares the receipt with the persistent recorder's
+saved parent and bytes, not with a tablet library.
+
+### Folder selection and prefetch
+
+All four [destination tests](../tests/test_native_destination.js) passed
+as part of `make qtwebapp-browser-test`. These are [Node request traces](../scripts/README.md#usb-folder-check-host-only)
+with the pinned page's store and mocked HTTP, not live Xochitl sessions:
+
+- With root still selected, the page prefetched a child folder last.
+- A late root listing overwrote a newer folder selection in the store.
+- A 404 on the folder listing stopped the stock EPUB upload before POST.
+- While an FB2 request retained its original folder header, navigation
+  and a second simulated tab's stock EPUB upload proceeded at root.
+  The test injected a 409 refusal. No controller checked the destination.
+
+Even one tab can list a folder the user didn't select. The last listing
+isn't a safe substitute for the intended parent, even at root.
+
+### Native USB integration gate
+
+**Failed gate: safe integration with normal Xochitl.** We stopped before
+activation on 19 December 2026 for three reasons:
+
+- The [build control](#what-the-control-establishes) couldn't establish
+  stock source provenance or the firmware layouts of `HttpServerConfig`,
+  `HttpRequest` and `HttpResponse`. Matching exports aren't enough.
+- The standalone adapter calls a recorder, not the Xochitl upload handler.
+  The Node fixture supplies readiness as a flag. There is no tested way
+  to load the adapter and serve the page only during an enabled USB
+  session, check converter readiness and restore stock behavior on failure.
+- The callback snapshots the [page's folder state](#folder-selection-and-prefetch)
+  at selection or drop. Only the [fake controller](#destination-aware-recording-controller)
+  atomically validates and uses it. The [stock destination check](#stock-destination-check)
+  showed that the header didn't bind the parent. [Serializing cooperating
+  clients](#serialized-stock-uploads) worked only within their shared lock.
+  A [timed-out upload](#stock-upload-comparison) still committed.
+  Require the selected parent or refuse before handoff. The stock 201
+  omitted the UUID. Don't retry an uncertain import or move it afterward.
+
+Other results for this prototype:
+
+- **Passed:** `make test-host` (126 tests), `make test` (35 Rust tests),
+  `make test-node`, `make qtwebapp-test` (19 groups),
+  `make qtwebapp-browser-test` and `make fmt-check clippy`.
+- **Blocked with Xochitl:** direct FB2 uploads and browser picker and
+  drop over the stock USB session, two tabs, duplicate and lost-response
+  handling, persistence and rollback. Packaging also requires
+  redistribution clearance.
+- **Skipped:** `make test-notices`, `make package-lint`, package builds
+  and tests of browser import, upgrade and removal on an installed
+  candidate for this path. Hardware remains untested.
 
 ### What the earlier tests covered
 
@@ -690,16 +1189,10 @@ browser uploads into the private inbox. The [drive adapter](#read-only-drive-imp
 is a separate filesystem reader. Emulated USB networking is not evidence
 that a tablet can power, mount or read removable storage.
 
-**Stop for approval.** Agree on a backed-up, unpaired test device and a
-rollback plan before exposing a new upload endpoint or changing anything
-on a physical tablet, USB host or sync setup. Check the exact build and
-asset digest. Test stock uploads at root and in nested folders, inspect
-the response and compare new IDs. Check two tabs, navigation mid-upload,
-mixed selections, cancellation, retry after disconnect, duplicate drops
-and annotated books. Get separate approval before testing a temporary bridge.
-Limit upload sizes and keep the bridge inside the stock USB session. Remove the
-overlay and bridge, restore the original USB setting, verify the stock
-asset digest and repeat the supported-format checks. Leave sync unchanged.
+**Stop for approval.** [Native USB integration](#native-usb-integration-gate)
+is blocked. The target uses only the existing USB session and `/upload`,
+with no bridge, new listener or sync changes. Hardware testing would also
+require a backed-up, unpaired device and an agreed rollback plan.
 
 ## Disposable KOReader experiment
 

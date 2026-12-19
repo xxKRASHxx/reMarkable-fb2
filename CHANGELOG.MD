@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.2_alpha] - 2026-12-19
+
+The simulator guide now covers a prototype for native USB uploads.
+It tests FB2 imports against an ARM64 recording controller. In separate
+tests on the Paper Pro simulator (3.27.1.0), the stock USB interface put
+four of eight EPUBs in the wrong folder when clients selected different
+folders. The package doesn’t enable FB2 uploads through that interface.
+
 ## [0.1.1_alpha] - 2026-12-18
 
 The release workflow now passes the signing key directly to the APK build

@@ -4,7 +4,11 @@ set -eu
 trap 'echo WEB_FAILED "$LINENO"' ERR
 cd /home/root
 test "$0" = /home/.sim-web.sh
-[[ ${1:-} =~ ^(stock|native|koreader)$ ]]
+[[ ${1:-} =~ ^(stock|native|koreader|control)$ ]]
+if [[ $1 == control ]]; then
+    test -f /home/root/control/.disposable
+    test ! -e /home/root/native
+fi
 grep -qx 'IMG_VERSION="3.27.1.0"' /etc/os-release
 
 # Autosuspend can start as soon as the initial Xochitl job finishes.
@@ -49,6 +53,7 @@ fi
 
 echo "Starting Xochitl with isolated USB address"
 case "$1" in
+    control) systemctl start xochitl ;;
     stock)
         if test -f /home/root/native/.fb2-enabled; then
             /home/root/native/native-guest.sh start
@@ -85,6 +90,10 @@ if (( i == 60 )); then
 fi
 test "$i" -lt 60
 unset listing
+if [[ $1 == control ]]; then
+    # The control speaks to Xochitl inside the guest, never via the relay.
+    exec bash /home/root/control/stock-upload.sh
+fi
 ip addr add 127.0.0.1/8 dev usb0
 
 # The host owns the serial port. Only the private local console can request
