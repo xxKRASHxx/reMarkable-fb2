@@ -3,4 +3,4 @@ resolver = "2"
 members = ["src/fb2d", "src/fb2-convert"]
 
 [workspace.package]
-version = "0.1.1-alpha"
+version = "0.1.2-alpha"
