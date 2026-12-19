@@ -70,3 +70,5 @@ const file = name => ({name, size: 10});
     cleanup();
     assert.deepEqual(handlers, {});
 })();
+
+require("./test_native_import.js");
