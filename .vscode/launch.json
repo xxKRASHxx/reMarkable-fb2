@@ -2,13 +2,6 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "build",
-      "type": "node-terminal",
-      "request": "launch",
-      "command": "make build",
-      "cwd": "${workspaceFolder}"
-    },
-    {
       "name": "Build: reMarkable 1",
       "type": "node-terminal",
       "request": "launch",
@@ -34,13 +27,6 @@
       "type": "node-terminal",
       "request": "launch",
       "command": "scripts/simulator.sh setup chiappa",
-      "cwd": "${workspaceFolder}"
-    },
-    {
-      "name": "debug",
-      "type": "node-terminal",
-      "request": "launch",
-      "command": "scripts/simulator.sh run",
       "cwd": "${workspaceFolder}"
     },
     {
@@ -79,17 +65,10 @@
       "cwd": "${workspaceFolder}"
     },
     {
-      "name": "release",
+      "name": "Integration test",
       "type": "node-terminal",
       "request": "launch",
-      "command": "sh -c \"printf '%s\\n' 'Release is not implemented.' >&2; exit 1\"",
-      "cwd": "${workspaceFolder}"
-    },
-    {
-      "name": "distribute",
-      "type": "node-terminal",
-      "request": "launch",
-      "command": "sh -c \"printf '%s\\n' 'Distribute is not implemented.' >&2; exit 1\"",
+      "command": "make package-test",
       "cwd": "${workspaceFolder}"
     }
   ]

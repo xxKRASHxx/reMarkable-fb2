@@ -2,16 +2,6 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "build",
-      "type": "shell",
-      "command": "make",
-      "args": ["build"],
-      "options": { "cwd": "${workspaceFolder}" },
-      "group": { "kind": "build", "isDefault": true },
-      "presentation": { "reveal": "always", "panel": "shared" },
-      "problemMatcher": ["$rustc"]
-    },
-    {
       "label": "Build: reMarkable 1",
       "type": "shell",
       "command": "scripts/simulator.sh",
@@ -45,15 +35,6 @@
       "args": ["setup", "chiappa"],
       "options": { "cwd": "${workspaceFolder}" },
       "presentation": { "reveal": "always", "panel": "shared" },
-      "problemMatcher": []
-    },
-    {
-      "label": "debug",
-      "type": "shell",
-      "command": "scripts/simulator.sh",
-      "args": ["run"],
-      "options": { "cwd": "${workspaceFolder}" },
-      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
       "problemMatcher": []
     },
     {
@@ -102,17 +83,10 @@
       "problemMatcher": []
     },
     {
-      "label": "release",
+      "label": "Integration test",
       "type": "shell",
-      "command": "printf '%s\\n' 'Release is not implemented.' >&2; exit 1",
-      "options": { "cwd": "${workspaceFolder}" },
-      "presentation": { "reveal": "always", "panel": "shared" },
-      "problemMatcher": []
-    },
-    {
-      "label": "distribute",
-      "type": "shell",
-      "command": "printf '%s\\n' 'Distribute is not implemented.' >&2; exit 1",
+      "command": "make",
+      "args": ["package-test"],
       "options": { "cwd": "${workspaceFolder}" },
       "presentation": { "reveal": "always", "panel": "shared" },
       "problemMatcher": []
